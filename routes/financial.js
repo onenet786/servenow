@@ -8,6 +8,7 @@ const ledger = require('../services/ledger');
 const storeAccount = require('../utils/storeAccount');
 const riderCash = require('../utils/riderCash');
 const { REPORTS } = require('../services/reportsCentre');
+const dayBookService = require('../services/cashDayBook');
 const { staffScope, toBranchId } = require('../utils/branches');
 const { applyBranchScope, documentBranch, journalVoucherBranch, unscoped } = require('../utils/branchFinance');
 const fs = require('fs');
@@ -576,6 +577,15 @@ async function ensureRiderFuelPaymentEntriesTable(db) {
     `);
 }
 
+// A date sent with a new expense or receipt (from the Day Book): today or earlier, never the future.
+function pastOrToday(value) {
+    const ymd = String(value || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd) || Number.isNaN(Date.parse(ymd))) return null;
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    return ymd <= today ? ymd : null;
+}
+
 router.use(authenticateToken);
 
 // Custom authorization for financial routes
@@ -598,6 +608,7 @@ router.use(async (req, res, next) => {
         if (!method) requiredPerm = req.method === 'GET' ? [cashRight, bankRight] : [cashRight, bankRight];
         else requiredPerm = method === 'cash' ? cashRight : bankRight;
     }
+    else if (path === '/daybook-opening') requiredPerm = req.method === 'GET' ? 'report_centre_accounts' : null; // only an admin sets it
     else if (path.startsWith('/riders/')) requiredPerm = 'menu_financial_rider_cash';
     else if (path === '/entities' || path === '/voucher-accounts') requiredPerm = ['menu_financial_cpv', 'menu_financial_bpv', 'menu_financial_crv', 'menu_financial_brv', 'menu_financial_jnv', 'menu_financial_rider_cash', 'menu_financial_settlements', 'menu_financial_expenses', 'report_centre_riders', 'report_centre_stores', 'report_centre_sales', 'report_store_payments'];
     else if (path.startsWith('/store-settlements')) requiredPerm = 'menu_financial_settlements';
@@ -1724,7 +1735,7 @@ router.post('/receipt-vouchers', [
         const cheque_number = req.body.cheque_number ?? req.body.check_number ?? null;
         const bank_details = req.body.bank_details ?? null;
         const voucher_number = generateVoucherNumber('CRV');
-        const voucher_date = new Date().toISOString().split('T')[0];
+        const voucher_date = pastOrToday(req.body.voucher_date) || new Date().toISOString().split('T')[0];
 
         const account = ledger.chooseVoucherAccount('receipt', { ...req.body, payer_type, payment_method }, req.body.gl_account_code);
         if (account.error) return res.status(400).json({ success: false, message: account.error });
@@ -3442,7 +3453,7 @@ router.post('/expenses', [
 
         const { category, description, amount, payment_method, vendor_name, receipt_number, notes } = req.body;
         const expense_number = generateVoucherNumber('EXP');
-        const expense_date = new Date().toISOString().split('T')[0];
+        const expense_date = pastOrToday(req.body.expense_date) || new Date().toISOString().split('T')[0];
 
         const account = ledger.chooseVoucherAccount('expense', req.body, req.body.gl_account_code);
         if (account.error) return res.status(400).json({ success: false, message: account.error });
@@ -8897,6 +8908,31 @@ const REPORT_GROUP_RIGHTS = {
     Sales: 'report_centre_sales',
 };
 const canOpenReportGroup = (req, group) => req.user.user_type === 'admin' || staffHasRight(req.db, req.user.id, REPORT_GROUP_RIGHTS[group]);
+
+// Day Book opening balance: the cash in hand on a date. Later days carry their closing forward.
+router.get('/daybook-opening', async (req, res) => {
+    try {
+        res.json({ success: true, opening: await dayBookService.getOpening(req.db) });
+    } catch (error) {
+        console.error('Error reading the day book opening balance:', error);
+        res.status(500).json({ success: false, message: 'Could not read the opening balance' });
+    }
+});
+
+router.put('/daybook-opening', async (req, res) => {
+    const amount = Number(req.body?.amount);
+    const ymd = String(req.body?.date || '');
+    if (!Number.isFinite(amount) || Math.abs(amount) > 1e10) return res.status(400).json({ success: false, message: 'Enter the opening amount in rupees' });
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd) || Number.isNaN(Date.parse(ymd))) return res.status(400).json({ success: false, message: 'Choose the date of the opening balance' });
+    try {
+        const opening = await dayBookService.setOpening(req.db, { amount, date: ymd });
+        console.log(`[daybook] opening balance set to ${opening.amount} on ${opening.date} by user ${req.user.id}`);
+        res.json({ success: true, opening });
+    } catch (error) {
+        console.error('Error saving the day book opening balance:', error);
+        res.status(500).json({ success: false, message: 'Could not save the opening balance' });
+    }
+});
 
 router.get('/reports-centre', async (req, res) => {
     const reports = [];

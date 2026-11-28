@@ -5019,6 +5019,43 @@ body.sn-admin #reports-centre .rc-table td.date, body.sn-admin #reports-centre .
 body.sn-admin #reports-centre .rc-table th.num,
 body.sn-admin #reports-centre .rc-table td.num { text-align: right; white-space: nowrap; }
 body.sn-admin #reports-centre .rc-table tfoot td { font-weight: 700; background: #f1f5f9; }
+body.sn-admin #reports-centre .rc-table td.neg { color: var(--sn-danger, #b91c1c); }
+
+/* Day Book: header with buttons, figure cards, statement rows */
+body.sn-admin #reports-centre .rc-report-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 0.75rem; margin-top: 1rem; }
+body.sn-admin #reports-centre .rc-report-head .rc-title { margin: 0; }
+body.sn-admin #reports-centre .rc-period { margin: 0.15rem 0 0; color: var(--sn-muted, #64748b); font-weight: 600; }
+body.sn-admin #reports-centre .rc-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+body.sn-admin #reports-centre .rc-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.75rem; margin: 1rem 0 0.5rem; }
+body.sn-admin #reports-centre .rc-kpi { background: var(--sn-surface, #fff); border: 1px solid var(--sn-border, #e5e7eb); border-radius: var(--sn-radius-md, 12px); padding: 0.75rem 0.9rem; display: flex; flex-direction: column; gap: 0.2rem; }
+body.sn-admin #reports-centre .rc-kpi span { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--sn-muted, #6b7280); }
+body.sn-admin #reports-centre .rc-kpi b { font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+body.sn-admin #reports-centre .rc-kpi b.neg { color: var(--sn-danger, #b91c1c); }
+body.sn-admin #reports-centre .rc-kpi-in { border-left: 4px solid var(--sn-success, #166534); }
+body.sn-admin #reports-centre .rc-kpi-out { border-left: 4px solid var(--sn-danger, #b91c1c); }
+body.sn-admin #reports-centre .rc-kpi-main { background: var(--sn-success-bg, #dcfce7); border-color: transparent; }
+body.sn-admin #reports-centre .rc-statement { font-variant-numeric: tabular-nums; }
+body.sn-admin #reports-centre .rc-statement td { padding-top: 0.55rem; padding-bottom: 0.55rem; }
+body.sn-admin #reports-centre .rc-statement td:first-child { font-weight: 600; }
+body.sn-admin #reports-centre .rc-statement td.col-info { color: var(--sn-muted, #6b7280); font-size: 0.85rem; }
+body.sn-admin #reports-centre .rc-statement tr.rc-row-opening td,
+body.sn-admin #reports-centre .rc-statement tr.rc-row-subtotal td { background: #f1f5f9; font-weight: 700; }
+body.sn-admin #reports-centre .rc-statement tr.rc-row-subtotal td { border-top: 2px solid var(--sn-border-strong, #d1d5db); }
+body.sn-admin #reports-centre .rc-statement tr.rc-row-closing td { background: var(--sn-success-bg, #dcfce7); font-weight: 800; font-size: 1.02rem; border-top: 2px solid var(--sn-success, #166534); border-bottom: 3px double var(--sn-success, #166534); }
+body.sn-admin #reports-centre .rc-statement tr.rc-row-memo td { font-style: italic; color: var(--sn-muted, #6b7280); }
+body.sn-admin #reports-centre .rc-table tr.rc-row-negative td.col-closing { color: var(--sn-danger, #b91c1c); font-weight: 700; }
+
+/* Day Book entry popup */
+.rc-modal { position: fixed; inset: 0; z-index: 3000; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(15, 23, 42, 0.45); }
+.rc-modal[hidden] { display: none; }
+.rc-modal-card { width: min(460px, 100%); max-height: calc(100vh - 32px); overflow: auto; background: var(--sn-surface, #fff); border-radius: var(--sn-radius-card, 16px); padding: 1.25rem; box-shadow: 0 20px 50px rgba(15, 23, 42, 0.25); }
+.rc-modal-card h3 { margin: 0 0 0.25rem; }
+.rc-modal-card .rc-note { margin: 0 0 0.75rem; color: var(--sn-muted, #6b7280); font-size: 0.85rem; }
+.rc-modal-fields { display: grid; gap: 0.65rem; }
+.rc-modal-fields label { display: grid; gap: 0.25rem; font-size: 0.85rem; font-weight: 600; }
+.rc-modal-fields input, .rc-modal-fields select { width: 100%; padding: 0.55rem 0.7rem; border: 1px solid var(--sn-border-strong, #d1d5db); border-radius: var(--sn-radius-sm, 10px); font: inherit; font-weight: 400; }
+.rc-modal-error { margin: 0.75rem 0 0; color: var(--sn-danger, #b91c1c); font-size: 0.85rem; }
+.rc-modal-buttons { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 1rem; }
 
 /* Popups use the width they ask for, up to the screen edge */
 body.sn-admin .modal[style*="--modal-width"] .modal-content {
