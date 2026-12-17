@@ -84,12 +84,27 @@ const RIGHTS = [
   R('report_comprehensive_cash', 'Comprehensive cash and discrepancy reports', 'Reports: Financial Reports', 'high'),
   R('report_custom', 'Custom report', 'Reports: Financial Reports', 'medium'),
 
-  // Reports > Reports Centre: one right per report group in its list
-  R('report_centre_riders', 'Riders reports', 'Reports: Reports Centre', 'medium'),
-  R('report_centre_stores', 'Stores reports', 'Reports: Reports Centre', 'medium'),
-  R('report_centre_accounts', 'Accounts reports (daybook, cash book, profit, expenses)', 'Reports: Reports Centre', 'high'),
-  R('report_centre_control', 'Control reports (exceptions, change log)', 'Reports: Reports Centre', 'high'),
-  R('report_centre_sales', 'Sales reports', 'Reports: Reports Centre', 'medium'),
+  // Reports > Reports Centre: one right per report in its list (key: centreRight below)
+  R('report_centre_rider_cash_position', 'Riders: Rider Cash Position', 'Reports: Reports Centre', 'medium'),
+  R('report_centre_hand_in_tracker', 'Riders: Hand-in Tracker', 'Reports: Reports Centre', 'medium'),
+  R('report_centre_rider_daily_tally', 'Riders: Rider Daily Tally', 'Reports: Reports Centre', 'medium'),
+  R('report_centre_fuel_vs_distance', 'Riders: Fuel vs Distance', 'Reports: Reports Centre', 'medium'),
+  R('report_centre_payables_ageing', 'Stores: Payables Ageing', 'Reports: Reports Centre', 'medium'),
+  R('report_centre_store_payment_register', 'Stores: Store Payment Register', 'Reports: Reports Centre', 'medium'),
+  R('report_centre_pickup_payments', 'Stores: Pickup Payments', 'Reports: Reports Centre', 'medium'),
+  R('report_centre_cash_store_check', 'Stores: Cash Store Check', 'Reports: Reports Centre', 'medium'),
+  R('report_centre_day_book', 'Accounts: Day Book (Cash In / Cash Out)', 'Reports: Reports Centre', 'high'),
+  R('report_centre_daybook', 'Accounts: Purchase Daybook', 'Reports: Reports Centre', 'high'),
+  R('report_centre_daily_cash_book', 'Accounts: Daily Cash Book', 'Reports: Reports Centre', 'high'),
+  R('report_centre_suspense_review', 'Accounts: Suspense Review', 'Reports: Reports Centre', 'high'),
+  R('report_centre_monthly_profit_loss', 'Accounts: Monthly Profit & Loss', 'Reports: Reports Centre', 'high'),
+  R('report_centre_expenses_by_category', 'Accounts: Expenses by Category', 'Reports: Reports Centre', 'high'),
+  R('report_centre_exceptions', 'Control: Exceptions Report', 'Reports: Reports Centre', 'high'),
+  R('report_centre_change_log', 'Control: Change Log', 'Reports: Reports Centre', 'high'),
+  R('report_centre_sales_by_store', 'Sales: Sales by Store', 'Reports: Reports Centre', 'medium'),
+  R('report_centre_sales_by_day', 'Sales: Sales by Day', 'Reports: Reports Centre', 'medium'),
+  R('report_centre_sales_by_hour', 'Sales: Sales by Hour', 'Reports: Reports Centre', 'medium'),
+  R('report_centre_sales_by_payment', 'Sales: Sales by Payment Type', 'Reports: Reports Centre', 'medium'),
 
   // Reports > the books
   R('menu_financial_dashboard', 'Financial Dashboard', 'Reports: Books', 'high', 'Profit, cash and full books'),
@@ -140,7 +155,17 @@ const SPLITS = [
   { id: '2026-11-10-hr-attendance', from: ['menu_hr'], add: ['menu_hr_attendance'] },
   { id: '2026-11-10-general-ledger', from: ['menu_financial_dashboard'], add: ['menu_general_ledger'] },
   { id: '2026-11-10-sale-reports', from: ['report_sales'], add: ['sale_report_order_wise', 'sale_report_store', 'sale_report_manual', 'sale_report_store_products', 'sale_report_combined_products', 'sale_report_with_delivery', 'sale_report_cash_credit', 'sale_report_cash_credit_type', 'sale_report_customers'] },
+  { id: '2026-12-17-centre-riders', from: ['report_centre_riders'], add: ['report_centre_rider_cash_position', 'report_centre_hand_in_tracker', 'report_centre_rider_daily_tally', 'report_centre_fuel_vs_distance'] },
+  { id: '2026-12-17-centre-stores', from: ['report_centre_stores'], add: ['report_centre_payables_ageing', 'report_centre_store_payment_register', 'report_centre_pickup_payments', 'report_centre_cash_store_check'] },
+  { id: '2026-12-17-centre-accounts', from: ['report_centre_accounts'], add: ['report_centre_day_book', 'report_centre_daybook', 'report_centre_daily_cash_book', 'report_centre_suspense_review', 'report_centre_monthly_profit_loss', 'report_centre_expenses_by_category'] },
+  { id: '2026-12-17-centre-control', from: ['report_centre_control'], add: ['report_centre_exceptions', 'report_centre_change_log'] },
+  { id: '2026-12-17-centre-sales', from: ['report_centre_sales'], add: ['report_centre_sales_by_store', 'report_centre_sales_by_day', 'report_centre_sales_by_hour', 'report_centre_sales_by_payment'] },
 ];
+
+// The right for one Reports Centre report, and all of them.
+const centreRight = (reportKey) => `report_centre_${reportKey.replace(/-/g, '_')}`;
+const CENTRE_RIGHTS = RIGHTS.filter((r) => r.module === 'Reports: Reports Centre').map((r) => r.key);
+const centreGroup = (group) => RIGHTS.filter((r) => CENTRE_RIGHTS.includes(r.key) && r.label.startsWith(`${group}: `)).map((r) => r.key);
 
 const MODULES = [...new Set(RIGHTS.map((r) => r.module))];
 const KEYS = new Set(RIGHTS.map((r) => r.key));
@@ -168,11 +193,11 @@ const TEMPLATES = [
   { key: 'catalog', label: 'Catalog editor', description: 'Keeps products and prices up to date.',
     rights: ['menu_dashboard', ...CATALOG_VIEW, 'menu_stores', 'action_manage_products', 'action_manage_categories', 'action_manage_units', 'action_manage_sizes'] },
   { key: 'cashier', label: 'Cashier', description: 'Records rider cash and vouchers. Cannot approve them.',
-    rights: [...VIEW_ORDERS, 'menu_riders', 'action_manage_fuel', 'menu_financial_rider_cash', 'menu_financial_cpv', 'menu_financial_crv', 'menu_financial_expenses', 'report_centre_riders'] },
+    rights: [...VIEW_ORDERS, 'menu_riders', 'action_manage_fuel', 'menu_financial_rider_cash', 'menu_financial_cpv', 'menu_financial_crv', 'menu_financial_expenses', ...centreGroup('Riders')] },
   { key: 'accountant', label: 'Accountant', description: 'Approves documents and reads the books.',
-    rights: ['menu_dashboard', 'menu_financial_cpv', 'menu_financial_bpv', 'menu_financial_crv', 'menu_financial_brv', 'menu_financial_jnv', 'menu_financial_rider_cash', 'menu_financial_settlements', 'menu_financial_expenses', 'approve_cpv', 'approve_bpv', 'approve_crv', 'approve_brv', 'approve_jnv', 'approve_rider_cash', 'approve_settlements', 'approve_expenses', 'menu_financial_dashboard', 'menu_general_ledger', 'menu_gl_accounts', 'report_store_payments', 'report_centre_accounts', 'report_centre_control', 'report_centre_riders', 'report_centre_stores', 'report_centre_sales'] },
+    rights: ['menu_dashboard', 'menu_financial_cpv', 'menu_financial_bpv', 'menu_financial_crv', 'menu_financial_brv', 'menu_financial_jnv', 'menu_financial_rider_cash', 'menu_financial_settlements', 'menu_financial_expenses', 'approve_cpv', 'approve_bpv', 'approve_crv', 'approve_brv', 'approve_jnv', 'approve_rider_cash', 'approve_settlements', 'approve_expenses', 'menu_financial_dashboard', 'menu_general_ledger', 'menu_gl_accounts', 'report_store_payments', ...CENTRE_RIGHTS] },
   { key: 'auditor', label: 'Auditor (read-only)', description: 'Sees reports and the books. Cannot change anything.',
-    rights: ['menu_dashboard', 'menu_financial_dashboard', 'menu_general_ledger', 'menu_gl_accounts', 'report_store_payments', 'report_centre_accounts', 'report_centre_control', 'report_centre_riders', 'report_centre_stores', 'report_centre_sales'] },
+    rights: ['menu_dashboard', 'menu_financial_dashboard', 'menu_general_ledger', 'menu_gl_accounts', 'report_store_payments', ...CENTRE_RIGHTS] },
   { key: 'support', label: 'Customer support', description: 'Looks up orders and contacts customers.',
     rights: [...VIEW_ORDERS, 'menu_stores', 'menu_store_status'] },
 ];
@@ -181,4 +206,4 @@ const isRight = (key) => KEYS.has(key);
 const unknownRights = (keys) => keys.filter((k) => !KEYS.has(k));
 const highRisk = (keys) => RIGHTS.filter((r) => r.risk === 'high' && keys.includes(r.key));
 
-module.exports = { RIGHTS, MODULES, ADMIN_ONLY, TEMPLATES, SPLITS, isRight, unknownRights, highRisk };
+module.exports = { centreRight, CENTRE_RIGHTS, RIGHTS, MODULES, ADMIN_ONLY, TEMPLATES, SPLITS, isRight, unknownRights, highRisk };

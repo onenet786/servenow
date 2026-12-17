@@ -85,6 +85,8 @@
         const wrap = document.getElementById('spTableWrap');
         if (!wrap) return;
         showView('report');
+        setDefaultDate('spFrom');
+        setDefaultDate('spTo');
         const f = filters();
         const qs = new URLSearchParams();
         if (f.from) qs.set('from', f.from);
@@ -202,14 +204,9 @@
     function renderNotes(data) {
         const n = data.notes || {};
         const parts = [];
-        if (num(n.unallocated_store_payments) > 0) {
-            parts.push(`Store payments not assigned to any store (for example CPV-40 "Historical Cash Store Purchase Adjustment"): <strong>${esc(money(n.unallocated_store_payments))}</strong>. They reduce total store payables in the general ledger but no single store's balance, so pickup-paid stores from before 19 May 2026 can show a balance owed here.`);
-        }
-        if (num(n.unidentified_pickup_payments) !== 0) {
-            parts.push(`Rider pickup payments whose store could not be identified (posted to suspense in the ledger): <strong>${esc(money(n.unidentified_pickup_payments))}</strong>.`);
-        }
-        parts.push('Credit stores are owed price less the store discount; pickup-paid stores (Cash Only, Cash with Discount) are owed cost price. Period columns use the delivery date (the rider\'s first cash collection) and the payment date.');
-        document.getElementById('spNotes').innerHTML = `<div class="sp-note">${parts.join('<br>')}</div>`;
+        if (num(n.unallocated_store_payments) > 0) parts.push(`Not assigned to any store: <strong>${esc(money(n.unallocated_store_payments))}</strong>`);
+        if (num(n.unidentified_pickup_payments) !== 0) parts.push(`Pickup payments with no store: <strong>${esc(money(n.unidentified_pickup_payments))}</strong>`);
+        document.getElementById('spNotes').innerHTML = parts.length ? `<div class="sp-note">${parts.join(' &middot; ')}</div>` : '';
     }
 
     // ------------------------------------------------- collapsible data issues
@@ -249,7 +246,7 @@
     }
 
     // items: [{ storeId, storeName, amount, html }] where html is one <tr>.
-    function flagSection(key, title, hint, headers, items, totalTitle) {
+    function flagSection(key, title, headers, items, totalTitle) {
         const count = items.length;
         const total = items.reduce((sum, it) => sum + num(it.amount), 0);
         const panelId = `spIssue-${key}`;
@@ -284,7 +281,7 @@
         }
         return `<details class="sp-section sp-disclosure" id="${panelId}" data-sp-panel="${esc(key)}"${panelOpenAttr(key)}>` +
             panelSummary(title, count, count ? total : null, totalTitle) +
-            `<div class="sp-disclosure-body"><p class="sp-hint">${esc(hint)}</p>${body}</div>` +
+            `<div class="sp-disclosure-body">${body}</div>` +
             '</details>';
     }
 
@@ -320,24 +317,19 @@
         const item = (r, amount, html) => ({ storeId: r.store_id, storeName: r.store_name, amount, html });
         const html = [
             '<h2 style="margin-top:1.5rem">Data issues to review</h2>',
-            '<p class="text-muted">Read-only. Nothing here is changed automatically; corrections go through a journal voucher or the documented link script. Open a list to review it.</p>',
             flagSection('credit', 'Stores with credit (possible double payments)',
-                'These stores were paid more than they earned from delivered orders. Their unsettled orders are covered by this credit before anything new is paid.',
                 [{ label: 'Store' }, { label: 'Payment term' }, { label: 'Store credit', num: true }],
                 (fl.stores_with_credit || []).map((r) => item(r, r.store_credit, `<tr><td>${storeLink(r)}</td><td>${termLabel(r.payment_term)}</td><td class="num sp-amount-credit">${esc(money(r.store_credit))}</td></tr>`)),
                 'Total store credit'),
             flagSection('unlinked', 'Lump-sum payments not linked to orders',
-                'Paid settlements with no order lines. "Payment on account" entries were recorded on purpose; older ones are lump sums whose orders kept showing as due.',
                 [{ label: 'Store' }, { label: 'Settlement' }, { label: 'Paid on' }, { label: 'Method' }, { label: 'Amount', num: true }, { label: 'Type' }],
                 (fl.unlinked_payments || []).map((r) => item(r, r.amount, `<tr><td>${storeLink(r)}</td><td>${esc(r.settlement_number)}</td><td>${dateText(r.date)}</td><td>${esc(r.payment_method)}</td><td class="num">${esc(money(r.amount))}</td><td>${r.on_account ? '<span class="status-on-account">Payment on account</span>' : '<span class="status-due">Unlinked lump sum</span>'}</td></tr>`)),
                 'Total paid'),
             flagSection('double', 'Order lines paid by a lump sum and then settled again',
-                'The lump sum paid the oldest open order lines first; a later settlement linked the same lines and paid them again.',
                 [{ label: 'Store' }, { label: 'Later settlement' }, { label: 'Status' }, { label: 'Lines delivered' }, { label: 'Paid earlier by' }, { label: 'Paid twice', num: true }],
                 (fl.double_payments || []).map((r) => item(r, r.double_paid, `<tr><td>${storeLink(r)}</td><td>${esc(r.settlement_number)}<span class="sp-sub">${dateText(r.settlement_date)}</span></td><td><span class="status-${esc(r.settlement_status)}">${esc(r.settlement_status)}</span></td><td>${dateText(r.items_from)} to ${dateText(r.items_to)}</td><td>${(r.lump_payments || []).map((l) => `${esc(l.ref)} (${esc(money(l.amount))})`).join('<br>')}</td><td class="num"><span class="status-double-paid">${esc(money(r.double_paid))}</span></td></tr>`)),
                 'Total paid twice'),
             flagSection('mismatch', 'Settlements whose net does not add up',
-                'Net amount differs from total orders - commissions - deductions - store credit applied.',
                 [{ label: 'Store' }, { label: 'Settlement' }, { label: 'Status' }, { label: 'Total', num: true }, { label: 'Commissions', num: true }, { label: 'Deductions', num: true }, { label: 'Credit applied', num: true }, { label: 'Expected net', num: true }, { label: 'Net paid', num: true }, { label: 'Difference', num: true }],
                 (fl.net_mismatches || []).map((r) => item(r, Math.abs(num(r.difference)), `<tr><td>${storeLink(r)}</td><td>${esc(r.settlement_number)}<span class="sp-sub">${dateText(r.date)}</span></td><td><span class="status-${esc(r.status)}">${esc(r.status)}</span></td><td class="num">${esc(money(r.total_orders_amount))}</td><td class="num">${esc(money(r.commissions))}</td><td class="num">${esc(money(r.deductions))}</td><td class="num">${esc(money(r.credit_applied))}</td><td class="num">${esc(money(r.expected_net))}</td><td class="num">${esc(money(r.net_amount))}</td><td class="num ${num(r.difference) > 0 ? 'sp-amount-credit' : 'sp-amount-owed'}">${esc(money(r.difference))}</td></tr>`)),
                 'Total difference (absolute)')
@@ -464,7 +456,6 @@
             </div>
             <div class="sp-section">
                 <h3>Unsettled orders</h3>
-                <p class="sp-hint">Delivered orders not linked to a settlement or paid at pickup. Store credit covers the oldest first.</p>
                 <div class="table-container">
                     <table class="data-table sp-table">
                         <thead><tr><th>Delivered</th><th>Order</th><th class="num">Lines</th><th class="num">Payable</th><th class="num">Covered by credit</th><th class="num">Due</th><th class="num">Days</th><th>Status</th></tr></thead>

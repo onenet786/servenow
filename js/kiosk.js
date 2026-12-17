@@ -4,6 +4,7 @@
 // The camera stays on. A person who is enrolled just stands in front of it: they are checked in after a
 // short countdown they can cancel, and likewise when they return from being out. Checking out always needs
 // a reason to be pressed, so walking past never ends a shift, and after Going Home only a press reopens the day.
+// Ending a rest needs a press too: someone resting in the office walks past the camera.
 // A person not enrolled yet taps their name instead.
 (function () {
   const KEY = 'serveNowKioskKey';
@@ -77,7 +78,7 @@
   const time = (value) => new Date(value).toLocaleTimeString('en-PK', { hour: 'numeric', minute: '2-digit' });
   const stateText = (p) => ({
     in: () => `In since ${time(p.check_in_at)}`,
-    away: () => `Out: ${p.reason} since ${time(p.check_out_at)}`,
+    away: () => (p.resting ? `Resting since ${time(p.check_out_at)}` : `Out: ${p.reason} since ${time(p.check_out_at)}`),
     done: () => `Duty complete at ${time(p.check_out_at)}`,
   }[p.state] || (() => 'Not in yet'))();
 
@@ -93,8 +94,8 @@
   }
 
   function waitText(person, left) {
-    const next = { in: 'Check Out', away: 'Check In' }[person.state];
-    const now = person.state === 'in' ? 'checked in' : 'checked out';
+    const next = person.resting ? 'End Rest' : { in: 'Check Out', away: 'Check In' }[person.state];
+    const now = person.resting ? 'resting' : person.state === 'in' ? 'checked in' : 'checked out';
     return `${person.name}, you are ${now}. ${next} opens in ${clockText(left)}`;
   }
 
@@ -106,7 +107,7 @@
     list.forEach((p) => {
       const tile = document.createElement('button');
       tile.type = 'button';
-      tile.className = `person ${p.state}`;
+      tile.className = `person ${p.state}${p.resting ? ' resting' : ''}`;
       const name = document.createElement('b');
       name.textContent = p.name;
       tile.append(name);
@@ -174,7 +175,7 @@
       const button = document.createElement('button');
       button.type = 'button';
       button.textContent = reason.label;
-      if (reason.key === 'home') button.className = 'home';
+      if (reason.key === 'home' || reason.key === 'rest') button.className = reason.key;
       button.addEventListener('click', () => save(reason.key));
       box.append(button);
     });
@@ -183,14 +184,14 @@
 
   const NOTES = {
     in: (p) => `In since ${time(p.check_in_at)}. Why are you leaving?`,
-    away: (p) => `Welcome back from ${p.reason}. Look at the camera.`,
+    away: (p) => (p.resting ? `Resting since ${time(p.check_out_at)}.` : `Welcome back from ${p.reason}. Look at the camera.`),
     out: () => 'Look at the camera.',
   };
 
   function open(person, { autoCheckIn }) {
     current = person;
     const leaving = person.state === 'in';
-    const label = 'Check In';
+    const label = person.resting ? 'End Rest' : 'Check In';
     $('personName').textContent = person.name;
     $('personNote').textContent = NOTES[person.state](person);
     $('confirm').textContent = label;
@@ -253,7 +254,7 @@
   function recognised(match) {
     rest(match.id);
     pass = match.pass;
-    open(match, { autoCheckIn: match.state === 'out' || match.state === 'away' });
+    open(match, { autoCheckIn: match.state === 'out' || (match.state === 'away' && !match.resting) });
   }
 
   async function scanOnce() {

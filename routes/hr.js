@@ -18,6 +18,7 @@ const path = require('path');
 const { authenticateToken, staffHasRight } = require('../middleware/auth');
 const { resolveStaffBranch, resolveWriteBranch, toBranchId } = require('../utils/branches');
 const { runOncePerProcess } = require('../utils/runOnce');
+const { dutyPath, samplePath } = require('../utils/dutyGps');
 
 const router = express.Router();
 
@@ -25,11 +26,20 @@ const TIME_ZONE = 'Asia/Karachi';
 const PHOTO_ROOT = path.join(__dirname, '..', 'private_uploads', 'attendance');
 const MAX_PHOTO_BYTES = 1.5 * 1024 * 1024;
 const MIN_PHOTO_BYTES = 2 * 1024;
-const OPEN_SHIFT_HOURS = 16;
+// How long after check in a shift can still be closed: 16 hours, or longer for a long shift so its overtime
+// can be checked out too. Never so long that it reaches the next day's check in.
+const OPEN_SHIFT_MINUTES = 16 * 60;
+const OPEN_AFTER_SHIFT_MINUTES = 6 * 60;
+const OPEN_MAX_MINUTES = 22 * 60;
+const openMinutesSql = (a = '') => `LEAST(${OPEN_MAX_MINUTES}, GREATEST(${OPEN_SHIFT_MINUTES}, IF(${a}shift_start IS NULL OR ${a}shift_end IS NULL, 0,
+  MOD(TIME_TO_SEC(${a}shift_end) - TIME_TO_SEC(${a}shift_start) + 86400, 86400) DIV 60 + ${OPEN_AFTER_SHIFT_MINUTES})))`;
+// Someone out when midnight passes still comes back to the same shift, until this long after it ends.
+const BACK_AFTER_END_MS = 2 * 3600 * 1000;
 const DOUBLE_TAP_SECONDS = 60;
 const SALARY_ACCOUNT = '5100';
 // Why someone is leaving. Anything but 'home' means they are expected back the same day.
 const LEAVE_REASONS = [
+  { key: 'rest', label: 'Rest' },
   { key: 'bank', label: 'Bank Work' },
   { key: 'market', label: 'Store or Market Work' },
   { key: 'delivery', label: 'Delivery or Rider Duty' },
@@ -39,15 +49,21 @@ const LEAVE_REASONS = [
   { key: 'home', label: 'Going Home' },
 ];
 const HOME = 'home';
+const REST = 'rest';
 const REOPENED = 'reopened'; // HR undid a Going Home pressed by mistake
 const reasonLabel = (key) => (key === REOPENED ? 'Reopened by HR' : (LEAVE_REASONS.find((r) => r.key === key) || LEAVE_REASONS[LEAVE_REASONS.length - 1]).label);
 // Going Home ends the duty: nobody checks in again that day unless HR reopens it.
 const dutyComplete = (reason) => !reason || reason === HOME;
-// Time out on these is still work. Lunch, personal work and anything else is not counted as hours.
+// Time out on these is still work. Rest, lunch, personal work and anything else is not counted as hours.
 const DUTY_TRIPS = ['bank', 'market', 'delivery', 'office'];
+const MAX_GPS_POINTS = 500; // in one request
 const INCENTIVE_TYPES = ['none', 'monthly', 'per_day', 'per_delivery', 'full_attendance', 'no_day_off', 'top_deliveries'];
 const MAX_INCENTIVES = 8;
 const DEFAULT_GRACE_MINUTES = 10;
+const DEFAULT_OVERTIME_AFTER = 30; // minutes past the shift end before overtime counts; then all of them do
+// What an overtime hour pays: the person's own hourly salary (times this), a fixed rate, or nothing.
+const OVERTIME_TIMES = { salary: 1, salary15: 1.5, salary2: 2 };
+const OVERTIME_TYPES = [...Object.keys(OVERTIME_TIMES), 'fixed', 'none'];
 const FACE_SIZE = 128;
 const FACE_MATCH = 0.5; // below this distance, two faces are the same person
 const FACE_MARGIN = 0.04; // and the next closest person must be clearly further away
@@ -140,6 +156,29 @@ const ensureTables = runOncePerProcess(async (db) => {
   await db.execute('ALTER TABLE attendance ADD COLUMN IF NOT EXISTS shift_end TIME NULL');
   await db.execute('ALTER TABLE attendance ADD COLUMN IF NOT EXISTS late_minutes INT NOT NULL DEFAULT 0');
   await db.execute('ALTER TABLE attendance ADD COLUMN IF NOT EXISTS early_minutes INT NOT NULL DEFAULT 0');
+  // Hours to work inside the shift (empty = all of it), so a 15 hour shift can ask for 12 and leave 3 to rest.
+  await db.execute('ALTER TABLE shifts ADD COLUMN IF NOT EXISTS work_minutes INT NULL');
+  await db.execute(`ALTER TABLE shifts ADD COLUMN IF NOT EXISTS overtime_after_minutes INT NOT NULL DEFAULT ${DEFAULT_OVERTIME_AFTER}`);
+  await db.execute('ALTER TABLE attendance ADD COLUMN IF NOT EXISTS shift_work_minutes INT NULL');
+  await db.execute('ALTER TABLE attendance ADD COLUMN IF NOT EXISTS shift_overtime_after INT NULL');
+  await db.execute('ALTER TABLE attendance ADD COLUMN IF NOT EXISTS overtime_minutes INT NOT NULL DEFAULT 0');
+  await db.execute('ALTER TABLE attendance ADD COLUMN IF NOT EXISTS overtime_by_hr TINYINT(1) NOT NULL DEFAULT 0');
+  await db.execute(`ALTER TABLE employees ADD COLUMN IF NOT EXISTS overtime_type VARCHAR(10) NOT NULL DEFAULT 'salary'`);
+  await db.execute('ALTER TABLE employees ADD COLUMN IF NOT EXISTS overtime_rate DECIMAL(12,2) NOT NULL DEFAULT 0');
+  // Distance on duty: the way covered since check in, without rest, lunch or personal time. See utils/dutyGps.js.
+  await db.execute('ALTER TABLE attendance ADD COLUMN IF NOT EXISTS gps_km DECIMAL(9,3) NOT NULL DEFAULT 0');
+  await db.execute('ALTER TABLE attendance ADD COLUMN IF NOT EXISTS gps_last_at DATETIME NULL');
+  await db.execute(`
+    CREATE TABLE IF NOT EXISTS attendance_gps (
+      id BIGINT PRIMARY KEY AUTO_INCREMENT,
+      attendance_id INT NOT NULL,
+      latitude DECIMAL(10,7) NOT NULL,
+      longitude DECIMAL(10,7) NOT NULL,
+      accuracy INT NULL,
+      meters DECIMAL(10,1) NOT NULL DEFAULT 0,
+      recorded_at DATETIME(3) NOT NULL,
+      KEY idx_attendance_gps (attendance_id, recorded_at)
+    )`);
   await db.execute(`
     CREATE TABLE IF NOT EXISTS payroll_lines (
       id INT PRIMARY KEY AUTO_INCREMENT,
@@ -241,17 +280,21 @@ function validPass(pass, device, employee) {
 // Names and whether each person is in, nothing else: no salary, photo, phone, location or face data.
 async function kioskPeople(db, branchId) {
   const [rows] = await db.execute(
-    `SELECT e.id, e.name, e.designation, a.work_date, a.check_in_at, a.check_out_at, a.check_out_reason,
+    `SELECT e.id, e.name, e.designation, a.check_in_at, a.check_out_at, a.check_out_reason, a.shift_start, a.shift_end,
+            a.work_date < ? AS earlier_day,
             EXISTS (SELECT 1 FROM employee_faces f WHERE f.employee_id = e.id) AS face,
             TIMESTAMPDIFF(SECOND, COALESCE(a.check_out_at, (SELECT MAX(t.back_at) FROM attendance_trips t WHERE t.attendance_id = a.id), a.check_in_at), NOW()) AS since_mark
        FROM employees e
        LEFT JOIN attendance a ON a.employee_id = e.id AND a.check_in_at IS NOT NULL
-        AND (a.work_date = ? OR (a.check_out_at IS NULL AND a.check_in_at >= NOW() - INTERVAL ${OPEN_SHIFT_HOURS} HOUR))
+        AND (a.work_date = ? OR (a.check_out_at IS NULL AND a.check_in_at >= NOW() - INTERVAL ${openMinutesSql('a.')} MINUTE)
+          OR (a.work_date = ? AND a.check_out_at IS NOT NULL AND a.check_out_reason <> '${HOME}' AND a.shift_end IS NOT NULL))
       WHERE e.is_active = 1 AND e.branch_id = ? ORDER BY e.name, a.check_in_at`,
-    [ymdIn(), branchId]
+    [ymdIn(), ymdIn(), yesterday(), branchId]
   );
   const people = new Map();
-  for (const r of rows) {
+  for (const row of rows) {
+    // Out since yesterday, but that shift is over: today starts fresh.
+    const r = row.earlier_day && row.check_out_at && !canStillReturn(row) ? { ...row, check_in_at: null, check_out_at: null, since_mark: null } : row;
     const finished = !r.check_out_reason || r.check_out_reason === HOME;
     const state = !r.check_in_at ? 'out' : !r.check_out_at ? 'in' : finished ? 'done' : 'away';
     const known = people.get(r.id);
@@ -261,6 +304,7 @@ async function kioskPeople(db, branchId) {
       id: r.id, name: r.name, designation: r.designation, face: Boolean(r.face), state,
       check_in_at: r.check_in_at, check_out_at: r.check_out_at, since_mark: r.since_mark,
       reason: r.check_out_at && !finished ? reasonLabel(r.check_out_reason) : undefined,
+      resting: state === 'away' && r.check_out_reason === REST ? true : undefined,
     });
   }
   return [...people.values()];
@@ -322,6 +366,7 @@ router.use(tablesReady);
 // ---------------------------------------------------------------- helpers
 
 const ymdIn = (date = new Date()) => date.toLocaleDateString('en-CA', { timeZone: TIME_ZONE });
+const yesterday = () => ymdIn(new Date(Date.now() - 86400000));
 const validDate = (value) => (/^\d{4}-\d{2}-\d{2}$/.test(String(value || '')) && !Number.isNaN(Date.parse(value)) ? String(value) : null);
 const validMonth = (value) => (/^\d{4}-(0[1-9]|1[0-2])$/.test(String(value || '')) ? String(value) : null);
 const money = (value) => Math.round(Number(value || 0) * 100) / 100;
@@ -415,6 +460,63 @@ const earlyBy = (shiftEnd, now) => Math.max(0, clockGap(minutesOf(shiftEnd), now
 /** A shift's length. End before start means it runs past midnight. */
 const shiftLength = (start, end) => ((minutesOf(end) - minutesOf(start) + 1440) % 1440) || 1440;
 
+/** The minutes someone has to work in a shift: what HR set, or its whole length. */
+const workMinutes = (shift) => {
+  const start = shift.start_time || shift.shift_start;
+  return Number(shift.work_minutes ?? shift.shift_work_minutes) || (start ? shiftLength(start, shift.end_time || shift.shift_end) : 0);
+};
+const durationText = (minutes) => `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`;
+
+/** The real time the shift of this attendance row ends, worked out from the check in. */
+function shiftEndsAt(row) {
+  if (!row.check_in_at || !row.shift_start || !row.shift_end) return null;
+  const checkIn = new Date(row.check_in_at);
+  const length = shiftLength(row.shift_start, row.shift_end);
+  const since = (nowMinutes(checkIn) - minutesOf(row.shift_start) + 1440) % 1440; // minutes since the shift last began
+  // Outside the shift: whichever is nearer, the shift that has just ended or the one about to begin.
+  const began = since < length || since - length < 1440 - since ? since : since - 1440;
+  return new Date(Math.floor(checkIn.getTime() / 60000) * 60000 + (length - began) * 60000);
+}
+
+const canStillReturn = (row, now = new Date()) => {
+  const ends = shiftEndsAt(row);
+  return Boolean(ends) && now.getTime() < ends.getTime() + BACK_AFTER_END_MS;
+};
+
+/**
+ * One day up to `until`: minutes worked, minutes rested, and minutes worked past the end of the shift.
+ * Time out counts as work only for DUTY_TRIPS, inside the shift and after it.
+ */
+function dayMinutes(row, trips, until) {
+  const whole = (ms) => Math.max(0, Math.floor(ms / 60000));
+  const start = new Date(row.check_in_at).getTime();
+  const stop = new Date(until).getTime();
+  const ends = shiftEndsAt(row);
+  const after = ends ? Math.max(ends.getTime(), start) : stop;
+  let away = 0;
+  let rest = 0;
+  let awayAfter = 0;
+  for (const trip of trips) {
+    if (DUTY_TRIPS.includes(trip.reason)) continue;
+    const out = new Date(trip.out_at).getTime();
+    const back = new Date(trip.back_at).getTime();
+    away += whole(back - out);
+    if (trip.reason === REST) rest += whole(back - out);
+    awayAfter += Math.max(0, Math.min(back, stop) - Math.max(out, after));
+  }
+  const past = whole(stop - after - awayAfter);
+  const wait = Number(row.shift_overtime_after ?? DEFAULT_OVERTIME_AFTER);
+  return { worked: Math.max(0, whole(stop - start) - away), rest, overtime: past >= wait ? past : 0 };
+}
+
+/** Minutes left before the shift ends, or before the working hours are complete if that is sooner. */
+function earlyMinutes(row, worked, now = new Date()) {
+  const ends = shiftEndsAt(row);
+  if (!ends) return row.shift_end ? earlyBy(row.shift_end, nowMinutes(now)) : 0;
+  const early = Math.max(0, Math.ceil((ends.getTime() - now.getTime()) / 60000));
+  return row.shift_work_minutes ? Math.min(early, Math.max(0, Number(row.shift_work_minutes) - worked)) : early;
+}
+
 async function shiftOf(db, employee) {
   if (!employee.shift_id) return null;
   const [rows] = await db.execute('SELECT * FROM shifts WHERE id = ? AND is_active = 1', [employee.shift_id]);
@@ -427,10 +529,96 @@ async function shiftOf(db, employee) {
 async function openShift(db, employeeId) {
   const [rows] = await db.execute(
     `SELECT * FROM attendance WHERE employee_id = ? AND check_in_at IS NOT NULL AND check_out_at IS NULL
-       AND check_in_at >= NOW() - INTERVAL ${OPEN_SHIFT_HOURS} HOUR ORDER BY check_in_at DESC LIMIT 1`,
+       AND check_in_at >= NOW() - INTERVAL ${openMinutesSql()} MINUTE ORDER BY check_in_at DESC LIMIT 1`,
     [employeeId]
   );
   return rows[0] || null;
+}
+
+// Today's record. Someone who went out before midnight and is not back yet is still on yesterday's shift.
+async function currentDay(db, employeeId, today = ymdIn()) {
+  const byDate = async (date) => (await db.execute('SELECT * FROM attendance WHERE employee_id = ? AND work_date = ?', [employeeId, date]))[0][0];
+  const row = await byDate(today);
+  if (row?.check_in_at) return row;
+  const last = await byDate(yesterday());
+  return last?.check_out_at && !dutyComplete(last.check_out_reason) && canStillReturn(last) ? last : row || null;
+}
+
+// ---------------------------------------------------------------- distance on duty (GPS)
+
+// Counting runs from check in to Going Home, and stops while out for anything that is not work.
+const gpsRunning = (day) => Boolean(day?.check_in_at) && (!day.check_out_at || DUTY_TRIPS.includes(day.check_out_reason));
+const gpsView = (day) => ({ tracking: gpsRunning(day), km: Number(day?.gps_km || 0) });
+
+/** Adds points ([{ latitude, longitude, accuracy, at }]) to a day and to its distance. Answers with the new state. */
+async function addGpsPoints(db, dayId, points) {
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [[day]] = await conn.execute('SELECT id, check_in_at, check_out_at, check_out_reason, gps_km FROM attendance WHERE id = ? FOR UPDATE', [dayId]);
+    const [trips] = await conn.execute('SELECT reason, out_at, back_at FROM attendance_trips WHERE attendance_id = ?', [dayId]);
+    const [[last]] = await conn.execute('SELECT latitude, longitude, recorded_at FROM attendance_gps WHERE attendance_id = ? ORDER BY recorded_at DESC, id DESC LIMIT 1', [dayId]);
+    const ms = (value) => new Date(value).getTime();
+    const pauses = trips.filter((t) => !DUTY_TRIPS.includes(t.reason)).map((t) => ({ from: ms(t.out_at), to: ms(t.back_at) }));
+    if (day.check_out_at && !gpsRunning(day)) pauses.push({ from: ms(day.check_out_at), to: Infinity });
+    const path = dutyPath(
+      last ? { latitude: Number(last.latitude), longitude: Number(last.longitude), at: ms(last.recorded_at) } : null,
+      points.filter((p) => p.at >= ms(day.check_in_at)), pauses
+    );
+    if (path.length) {
+      await conn.query('INSERT INTO attendance_gps (attendance_id, latitude, longitude, accuracy, meters, recorded_at) VALUES ?',
+        [path.map((p) => [dayId, p.latitude, p.longitude, p.accuracy, p.meters, new Date(p.at)])]);
+    }
+    const km = path.reduce((sum, p) => sum + p.meters, 0) / 1000;
+    const running = gpsRunning(day);
+    if (running || path.length) await conn.execute(`UPDATE attendance SET gps_km = gps_km + ?${running ? ', gps_last_at = NOW()' : ''} WHERE id = ?`, [km, dayId]);
+    await conn.commit();
+    return { tracking: running, km: Math.round((Number(day.gps_km) + km) * 1000) / 1000 };
+  } catch (err) {
+    await conn.rollback().catch(() => {});
+    throw err;
+  } finally {
+    conn.release();
+  }
+}
+
+// The place of a mark is where counting starts or stops. A problem here never stops anyone marking.
+async function addMarkPoint(db, dayId, location, at = Date.now()) {
+  if (!location) return;
+  await addGpsPoints(db, dayId, [{ ...location, at }]).catch((err) => console.error('[hr] mark gps failed:', err.message));
+}
+
+/** The app's points carry their age in seconds, so a wrong clock on the phone does not matter. */
+function readGpsPoints(list) {
+  const now = Date.now();
+  return list.map((p) => {
+    const location = readLocation(p || {});
+    const age = Number(p?.age);
+    return location && Number.isFinite(age) && age >= 0 && age <= OPEN_MAX_MINUTES * 60 ? { ...location, at: now - Math.round(age * 1000) } : null;
+  }).filter(Boolean);
+}
+
+router.post('/attendance/gps', async (req, res) => {
+  try {
+    const points = req.body.points;
+    if (!Array.isArray(points) || points.length > MAX_GPS_POINTS) return res.status(400).json({ success: false, message: `Send up to ${MAX_GPS_POINTS} points.` });
+    const employee = await employeeFor(req.db, req.user);
+    const day = employee && ((await openShift(req.db, employee.id)) || (await currentDay(req.db, employee.id)));
+    if (!day?.check_in_at) return res.json({ success: true, gps: gpsView(null) });
+    return res.json({ success: true, gps: await addGpsPoints(req.db, day.id, readGpsPoints(points)) });
+  } catch (err) {
+    console.error('[hr] gps failed:', err.message);
+    return res.status(500).json({ success: false, message: 'Could not save the distance' });
+  }
+});
+
+// A delivery ping from a rider whose app does not count duty distance itself (an older version, or a
+// rider who checked in at the kiosk and has not opened the app since).
+async function addRiderGps(db, riderId, location) {
+  await ensureTables(db);
+  const employee = await employeeFor(db, { id: riderId, user_type: 'rider' });
+  const day = employee && ((await openShift(db, employee.id)) || (await currentDay(db, employee.id)));
+  if (gpsRunning(day)) await addGpsPoints(db, day.id, [{ ...location, at: Date.now() }]);
 }
 
 router.get('/me', async (req, res) => {
@@ -439,16 +627,19 @@ router.get('/me', async (req, res) => {
     if (!employee) return res.json({ success: true, employee: null });
     const today = ymdIn();
     const open = await openShift(req.db, employee.id);
-    const [rows] = await req.db.execute('SELECT * FROM attendance WHERE employee_id = ? AND work_date = ?', [employee.id, today]);
+    const day = open || await currentDay(req.db, employee.id, today);
+    const finished = Boolean(day?.check_out_at) && dutyComplete(day.check_out_reason);
     const shift = await shiftOf(req.db, employee);
     return res.json({
       success: true,
       employee: { name: employee.name, designation: employee.designation },
       today,
-      next_action: open ? 'out' : rows[0]?.check_out_at && dutyComplete(rows[0].check_out_reason) ? 'done' : 'in',
+      next_action: open ? 'out' : finished ? 'done' : 'in',
+      away: day?.check_out_at && !finished ? { reason: day.check_out_reason, label: reasonLabel(day.check_out_reason), since: day.check_out_at } : null,
       shift: shift ? { name: shift.name, start: shift.start_time, end: shift.end_time } : null,
       reasons: LEAVE_REASONS,
-      record: attendanceView(open || rows[0] || null),
+      record: attendanceView(day),
+      gps: gpsView(day),
     });
   } catch (err) {
     console.error('[hr] me failed:', err.message);
@@ -473,29 +664,35 @@ async function recordMark(db, employee, { bytes, source, location, reason, reaso
       if (reasonRequired && !reason) return refused(400, 'Choose why you are leaving.');
       if ((await secondsSince(open.check_in_at)) < DOUBLE_TAP_SECONDS) return refused(409, 'You have just checked in.');
       const why = reason || HOME;
+      const now = new Date();
+      const [trips] = await db.execute('SELECT reason, out_at, back_at FROM attendance_trips WHERE attendance_id = ?', [open.id]);
+      const time = dayMinutes(open, trips, now);
       savedName = await savePhoto(bytes, today);
+      await addMarkPoint(db, open.id, location);
       const [done] = await db.execute(
-        `UPDATE attendance SET check_out_at = NOW(), check_out_reason = ?, early_minutes = ?, check_out_source = ?, check_out_photo = ?, check_out_latitude = ?,
+        `UPDATE attendance SET check_out_at = NOW(), check_out_reason = ?, early_minutes = ?, overtime_minutes = IF(overtime_by_hr = 1, overtime_minutes, ?), check_out_source = ?, check_out_photo = ?, check_out_latitude = ?,
                 check_out_longitude = ?, check_out_accuracy = ? WHERE id = ? AND check_out_at IS NULL`,
-        [why, why === HOME && open.shift_end ? earlyBy(open.shift_end, nowMinutes()) : 0, source, savedName, location?.latitude ?? null, location?.longitude ?? null, location?.accuracy ?? null, open.id]
+        [why, why === HOME ? earlyMinutes(open, time.worked, now) : 0, time.overtime, source, savedName, location?.latitude ?? null, location?.longitude ?? null, location?.accuracy ?? null, open.id]
       );
       if (!done.affectedRows) {
         await fs.promises.unlink(path.join(PHOTO_ROOT, savedName)).catch(() => {});
         return refused(409, 'You have already checked out.');
       }
-      const message = why === HOME ? 'Duty complete for today. Thank you.' : `Checked out for ${reasonLabel(why)}. See you soon.`;
-      return { status: 200, body: { success: true, action: 'out', reason: why, message } };
+      const restLeft = open.shift_work_minutes ? shiftLength(open.shift_start, open.shift_end) - open.shift_work_minutes - time.rest : 0;
+      let message = `Checked out for ${reasonLabel(why)}. See you soon.`;
+      if (why === HOME) message = `Duty complete for today.${time.overtime ? ` Overtime ${durationText(time.overtime)}.` : ''} Thank you.`;
+      if (why === REST) message = `Rest started.${restLeft > 0 ? ` ${durationText(restLeft)} of rest left today.` : ''}`;
+      return { status: 200, day: open.id, body: { success: true, action: 'out', reason: why, message } };
     }
 
-    const [rows] = await db.execute('SELECT * FROM attendance WHERE employee_id = ? AND work_date = ?', [employee.id, today]);
-    const day = rows[0];
+    const day = await currentDay(db, employee.id, today);
 
     if (day && day.check_in_at && day.check_out_at) {
       if (dutyComplete(day.check_out_reason)) return refused(409, 'Your duty for today is complete. See you tomorrow.');
       if ((await secondsSince(day.check_out_at)) < DOUBLE_TAP_SECONDS) return refused(409, 'You have just checked out.');
       savedName = await savePhoto(bytes, today);
       const [back] = await db.execute(
-        `UPDATE attendance SET check_out_at = NULL, check_out_reason = NULL, check_out_source = NULL, check_out_photo = NULL,
+        `UPDATE attendance SET check_out_at = NULL, check_out_reason = NULL, overtime_minutes = IF(overtime_by_hr = 1, overtime_minutes, 0), check_out_source = NULL, check_out_photo = NULL,
                 check_out_latitude = NULL, check_out_longitude = NULL, check_out_accuracy = NULL WHERE id = ? AND check_out_at IS NOT NULL`,
         [day.id]
       );
@@ -509,25 +706,30 @@ async function recordMark(db, employee, { bytes, source, location, reason, reaso
         [day.id, day.check_out_reason || HOME, day.check_out_at, day.check_out_source, day.check_out_photo, day.check_out_latitude, day.check_out_longitude,
           source, savedName, location?.latitude ?? null, location?.longitude ?? null]
       );
-      return { status: 200, body: { success: true, action: 'back', message: 'Welcome back.' } };
+      await addMarkPoint(db, day.id, location);
+      const rested = Math.max(0, Math.floor((Date.now() - new Date(day.check_out_at).getTime()) / 60000));
+      const message = day.check_out_reason === REST ? `Welcome back. You rested ${durationText(rested)}.` : 'Welcome back.';
+      return { status: 200, day: day.id, body: { success: true, action: 'back', message } };
     }
 
     savedName = await savePhoto(bytes, today);
     const shift = await shiftOf(db, employee);
     const late = shift ? lateBy(shift, nowMinutes()) : 0;
     // A day HR marked ahead (leave or absent) becomes present when the person actually comes in.
-    await db.execute(
+    const [started] = await db.execute(
       `INSERT INTO attendance (employee_id, work_date, status, check_in_at, check_in_source, check_in_photo, check_in_latitude, check_in_longitude, check_in_accuracy,
-         shift_name, shift_start, shift_end, late_minutes)
-       VALUES (?, ?, 'present', NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE status = 'present', check_in_at = NOW(), check_in_source = VALUES(check_in_source), check_in_photo = VALUES(check_in_photo),
+         shift_name, shift_start, shift_end, late_minutes, shift_work_minutes, shift_overtime_after)
+       VALUES (?, ?, 'present', NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id), status = 'present', check_in_at = NOW(), check_in_source = VALUES(check_in_source), check_in_photo = VALUES(check_in_photo),
          check_in_latitude = VALUES(check_in_latitude), check_in_longitude = VALUES(check_in_longitude), check_in_accuracy = VALUES(check_in_accuracy),
-         shift_name = VALUES(shift_name), shift_start = VALUES(shift_start), shift_end = VALUES(shift_end), late_minutes = VALUES(late_minutes)`,
+         shift_name = VALUES(shift_name), shift_start = VALUES(shift_start), shift_end = VALUES(shift_end), late_minutes = VALUES(late_minutes),
+         shift_work_minutes = VALUES(shift_work_minutes), shift_overtime_after = VALUES(shift_overtime_after)`,
       [employee.id, today, source, savedName, location?.latitude ?? null, location?.longitude ?? null, location?.accuracy ?? null,
-        shift?.name ?? null, shift?.start_time ?? null, shift?.end_time ?? null, late]
+        shift?.name ?? null, shift?.start_time ?? null, shift?.end_time ?? null, late, shift?.work_minutes ?? null, shift?.overtime_after_minutes ?? null]
     );
+    await addMarkPoint(db, started.insertId, location);
     const message = late ? `Checked in, ${late} minutes late for ${shift.name}.` : 'Checked in. Have a good day.';
-    return { status: 200, body: { success: true, action: 'in', message, late_minutes: late } };
+    return { status: 200, day: started.insertId, body: { success: true, action: 'in', message, late_minutes: late } };
   } catch (err) {
     if (savedName) await fs.promises.unlink(path.join(PHOTO_ROOT, savedName)).catch(() => {});
     throw err;
@@ -549,6 +751,10 @@ router.post('/attendance/mark', async (req, res) => {
     // An older app sends no reason: its check out means the end of the day, as it always did.
     const reason = LEAVE_REASONS.some((r) => r.key === req.body.reason) ? req.body.reason : null;
     const out = await recordMark(req.db, employee, { bytes, source: phone ? 'phone' : 'pc', location, reason });
+    if (out.day) {
+      const [[day]] = await req.db.execute('SELECT check_in_at, check_out_at, check_out_reason, gps_km FROM attendance WHERE id = ?', [out.day]);
+      out.body.gps = gpsView(day);
+    }
     return res.status(out.status).json(out.body);
   } catch (err) {
     console.error('[hr] mark failed:', err.message);
@@ -627,7 +833,7 @@ router.post('/kiosk/devices/:id(\\d+)/link', requireRight('menu_hr_attendance'),
 
 const validTime = (value) => (/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(String(value || '')) ? String(value).slice(0, 5) : null);
 
-function readShift(body) {
+function readShift(body, current = {}) {
   const name = String(body.name || '').trim().slice(0, 60);
   if (!name) return { error: 'Enter the shift name.' };
   const start = validTime(body.start_time);
@@ -636,7 +842,18 @@ function readShift(body) {
   if (start === end) return { error: 'Start and end time cannot be the same.' };
   const grace = body.grace_minutes === undefined || body.grace_minutes === '' ? DEFAULT_GRACE_MINUTES : Number(body.grace_minutes);
   if (!Number.isInteger(grace) || grace < 0 || grace > 120) return { error: 'Grace must be 0 to 120 minutes.' };
-  return { name, start, end, grace };
+  // An older page sends neither of these: what is saved stays.
+  let work = current.work_minutes ?? null;
+  if (body.work_hours !== undefined) {
+    work = body.work_hours === '' || body.work_hours === null ? null : Math.round(Number(body.work_hours) * 60);
+    if (work !== null && !(work >= 30)) return { error: 'Enter the working hours, for example 12.' };
+  }
+  const length = shiftLength(start, end);
+  if (work !== null && work > length) return { error: `Working hours cannot be more than the shift, which is ${Math.round((length / 60) * 100) / 100} hours.` };
+  const given = body.overtime_after_minutes;
+  const overtimeAfter = given === undefined || given === '' ? Number(current.overtime_after_minutes ?? DEFAULT_OVERTIME_AFTER) : Number(given);
+  if (!Number.isInteger(overtimeAfter) || overtimeAfter < 0 || overtimeAfter > 240) return { error: 'Overtime must start 0 to 240 minutes after the shift ends.' };
+  return { name, start, end, grace, work, overtimeAfter };
 }
 
 async function shiftInScope(req, id) {
@@ -658,7 +875,11 @@ router.get('/shifts', requireRight('menu_hr', 'menu_hr_attendance', 'menu_hr_pay
         WHERE s.is_active = 1${branchId === null ? '' : ' AND s.branch_id = ?'} ORDER BY s.start_time, s.name`,
       branchId === null ? [] : [branchId]
     );
-    return res.json({ success: true, shifts: rows.map((r) => ({ ...r, hours: Math.round((shiftLength(r.start_time, r.end_time) / 60) * 100) / 100 })) });
+    return res.json({ success: true, shifts: rows.map((r) => {
+      const hours = (minutes) => Math.round((minutes / 60) * 100) / 100;
+      const length = shiftLength(r.start_time, r.end_time);
+      return { ...r, hours: hours(length), work_hours: hours(workMinutes(r)), rest_hours: hours(length - workMinutes(r)) };
+    }) });
   } catch (err) {
     console.error('[hr] shifts failed:', err.message);
     return res.status(500).json({ success: false, message: 'Could not load shifts' });
@@ -672,8 +893,8 @@ router.post('/shifts', requireRight('menu_hr_attendance'), async (req, res) => {
     const branch = await resolveWriteBranch(req.db, req.user, req.body.branch_id);
     if (branch.error) return res.status(400).json({ success: false, message: branch.error });
     const [result] = await req.db.execute(
-      'INSERT INTO shifts (branch_id, name, start_time, end_time, grace_minutes) VALUES (?, ?, ?, ?, ?)',
-      [branch.branchId, shift.name, shift.start, shift.end, shift.grace]
+      'INSERT INTO shifts (branch_id, name, start_time, end_time, grace_minutes, work_minutes, overtime_after_minutes) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [branch.branchId, shift.name, shift.start, shift.end, shift.grace, shift.work, shift.overtimeAfter]
     );
     return res.status(201).json({ success: true, id: result.insertId, message: 'Shift added' });
   } catch (err) {
@@ -686,10 +907,10 @@ router.put('/shifts/:id(\\d+)', requireRight('menu_hr_attendance'), async (req, 
   try {
     const current = await shiftInScope(req, req.params.id);
     if (!current) return res.status(404).json({ success: false, message: 'Shift not found' });
-    const shift = readShift(req.body);
+    const shift = readShift(req.body, current);
     if (shift.error) return res.status(400).json({ success: false, message: shift.error });
-    await req.db.execute('UPDATE shifts SET name = ?, start_time = ?, end_time = ?, grace_minutes = ? WHERE id = ?',
-      [shift.name, shift.start, shift.end, shift.grace, current.id]);
+    await req.db.execute('UPDATE shifts SET name = ?, start_time = ?, end_time = ?, grace_minutes = ?, work_minutes = ?, overtime_after_minutes = ? WHERE id = ?',
+      [shift.name, shift.start, shift.end, shift.grace, shift.work, shift.overtimeAfter, current.id]);
     return res.json({ success: true, message: 'Shift saved. Days already marked keep their old times.' });
   } catch (err) {
     console.error('[hr] save shift failed:', err.message);
@@ -723,7 +944,7 @@ router.get('/employees', requireRight('menu_hr', 'menu_hr_payroll'), async (req,
       branchId === null ? [] : [branchId]
     );
     const pay = await canSeePay(req);
-    return res.json({ success: true, can_see_pay: Boolean(pay), employees: rows.map((e) => (pay ? { ...e, incentives: incentiveList(e) } : { ...e, monthly_salary: undefined, incentive_type: undefined, incentive_amount: undefined, incentive_note: undefined, incentives: undefined })) });
+    return res.json({ success: true, can_see_pay: Boolean(pay), employees: rows.map((e) => (pay ? { ...e, incentives: incentiveList(e) } : { ...e, monthly_salary: undefined, incentive_type: undefined, incentive_amount: undefined, incentive_note: undefined, incentives: undefined, overtime_type: undefined, overtime_rate: undefined })) });
   } catch (err) {
     console.error('[hr] employees failed:', err.message);
     return res.status(500).json({ success: false, message: 'Could not load employees' });
@@ -784,9 +1005,18 @@ function readEmployee(body) {
     }
     incentives = clean;
   }
+  let overtime;
+  if (body.overtime_type !== undefined) {
+    const type = String(body.overtime_type);
+    if (!OVERTIME_TYPES.includes(type)) return { error: 'Choose a valid overtime pay.' };
+    const rate = type === 'fixed' ? Number(body.overtime_rate) : 0;
+    if (type === 'fixed' && (!Number.isFinite(rate) || rate <= 0)) return { error: 'Enter the overtime rate for one hour.' };
+    overtime = { type, rate: money(rate) };
+  }
   return {
     shiftId: Number(body.shift_id) || null,
     incentives,
+    overtime,
     name,
     designation: String(body.designation || '').trim().slice(0, 80) || null,
     phone: String(body.phone || '').trim().slice(0, 30) || null,
@@ -821,14 +1051,15 @@ router.post('/employees', requireRight('menu_hr', 'menu_hr_payroll'), async (req
     const branch = await resolveWriteBranch(req.db, req.user, req.body.branch_id);
     if (branch.error) return res.status(400).json({ success: false, message: branch.error });
     if (e.incentives?.length && !(await canSeePay(req))) return res.status(403).json({ success: false, message: 'Setting an incentive needs the Payroll right.' });
+    if (e.overtime && !(await canSeePay(req))) return res.status(403).json({ success: false, message: 'Setting overtime pay needs the Payroll right.' });
     const first = (e.incentives || [])[0] || {};
     if (!(await shiftAllowed(req.db, e.shiftId, branch.branchId))) return res.status(400).json({ success: false, message: 'Choose a shift of this branch.' });
     const link = fromLink(req.body.link);
     const [result] = await req.db.execute(
-      `INSERT INTO employees (branch_id, user_id, rider_id, name, designation, phone, monthly_salary, weekly_off, joined_on, shift_id, incentive_type, incentive_amount, incentive_note, incentives)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO employees (branch_id, user_id, rider_id, name, designation, phone, monthly_salary, weekly_off, joined_on, shift_id, incentive_type, incentive_amount, incentive_note, incentives, overtime_type, overtime_rate)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [branch.branchId, link.user_id, link.rider_id, e.name, e.designation, e.phone, e.salary || 0, e.off, e.joined, e.shiftId,
-        first.type || 'none', first.amount || 0, first.note || null, JSON.stringify(e.incentives || [])]
+        first.type || 'none', first.amount || 0, first.note || null, JSON.stringify(e.incentives || []), e.overtime?.type || 'salary', e.overtime?.rate || 0]
     );
     return res.status(201).json({ success: true, id: result.insertId, message: 'Employee added' });
   } catch (err) {
@@ -854,12 +1085,13 @@ router.put('/employees/:id', requireRight('menu_hr', 'menu_hr_payroll'), async (
     }
     const list = pay && e.incentives !== undefined ? e.incentives : incentiveList(current);
     const incentive = list[0] || { type: 'none', amount: 0, note: null };
+    const overtime = pay && e.overtime ? e.overtime : { type: current.overtime_type || 'salary', rate: current.overtime_rate || 0 };
     await req.db.execute(
       `UPDATE employees SET name = ?, designation = ?, phone = ?, monthly_salary = ?, weekly_off = ?, joined_on = ?, user_id = ?, rider_id = ?, is_active = ?,
-              shift_id = ?, incentive_type = ?, incentive_amount = ?, incentive_note = ?, incentives = ?
+              shift_id = ?, incentive_type = ?, incentive_amount = ?, incentive_note = ?, incentives = ?, overtime_type = ?, overtime_rate = ?
         WHERE id = ?`,
       [e.name, e.designation, e.phone, salary, e.off, e.joined, link.user_id, link.rider_id, active, shiftId ?? null,
-        incentive.type ?? 'none', incentive.amount ?? 0, incentive.note ?? null, JSON.stringify(list), current.id]
+        incentive.type ?? 'none', incentive.amount ?? 0, incentive.note ?? null, JSON.stringify(list), overtime.type, overtime.rate, current.id]
     );
     // Face data is kept only while the person works here.
     if (!active) await req.db.execute('DELETE FROM employee_faces WHERE employee_id = ?', [current.id]);
@@ -922,6 +1154,9 @@ router.get('/attendance', requireRight('menu_hr_attendance'), async (req, res) =
               a.check_in_latitude, a.check_in_longitude, a.check_in_accuracy, a.check_in_photo IS NOT NULL AS has_in_photo,
               a.check_out_at, a.check_out_source, a.check_out_latitude, a.check_out_longitude, a.check_out_accuracy,
               a.check_out_photo IS NOT NULL AS has_out_photo, a.check_out_reason, a.note, a.late_minutes, a.early_minutes,
+              a.overtime_minutes, a.overtime_by_hr, a.shift_overtime_after, a.gps_km, a.gps_last_at,
+              IF(a.shift_start IS NULL, s.work_minutes, a.shift_work_minutes) AS shift_work_minutes,
+              a.check_in_at >= NOW() - INTERVAL ${openMinutesSql('a.')} MINUTE AS still_open,
               COALESCE(a.shift_name, s.name) AS shift_name, COALESCE(a.shift_start, s.start_time) AS shift_start, COALESCE(a.shift_end, s.end_time) AS shift_end
          FROM employees e LEFT JOIN attendance a ON a.employee_id = e.id AND a.work_date = ?
          LEFT JOIN shifts s ON s.id = e.shift_id
@@ -934,8 +1169,21 @@ router.get('/attendance', requireRight('menu_hr_attendance'), async (req, res) =
          FROM attendance_trips WHERE attendance_id IN (${ids.map(() => '?').join(', ')}) ORDER BY out_at`, ids
     ) : [[]];
     const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
+    const now = new Date();
+    const hoursOf = (r) => {
+      const required = r.shift_start ? workMinutes(r) : 0;
+      const until = r.check_out_at || (r.check_in_at && r.still_open ? now : null);
+      if (!r.check_in_at || !until) return { required_minutes: required, worked_minutes: null, rest_minutes: 0, overtime_minutes: Number(r.overtime_minutes || 0) };
+      const time = dayMinutes(r, trips.filter((t) => t.attendance_id === r.id), until);
+      // Still in: the overtime so far. Checked out: what was saved then, or what HR set.
+      const overtime = r.check_out_at || r.overtime_by_hr ? Number(r.overtime_minutes || 0) : time.overtime;
+      return { required_minutes: required, worked_minutes: time.worked, rest_minutes: time.rest, overtime_minutes: overtime };
+    };
     const day = rows.map((r) => ({
       ...r,
+      ...hoursOf(r),
+      still_open: undefined,
+      resting: Boolean(r.check_out_at) && r.check_out_reason === REST && (date === ymdIn() || canStillReturn(r, now)),
       day_status: r.status || (r.weekly_off === weekday ? 'off' : date > ymdIn() ? 'upcoming' : date === ymdIn() ? 'not_marked' : 'absent'),
       has_in_photo: Boolean(r.has_in_photo),
       has_out_photo: Boolean(r.has_out_photo),
@@ -949,12 +1197,50 @@ router.get('/attendance', requireRight('menu_hr_attendance'), async (req, res) =
     return res.json({
       success: true,
       date,
-      summary: { employees: day.length, present: count('present'), not_marked: count('not_marked'), absent: count('absent'), leave: count('leave'), off: count('off') },
+      summary: { employees: day.length, present: count('present'), not_marked: count('not_marked'), absent: count('absent'), leave: count('leave'), off: count('off'), resting: day.filter((r) => r.resting).length },
       attendance: day,
     });
   } catch (err) {
     console.error('[hr] attendance failed:', err.message);
     return res.status(500).json({ success: false, message: 'Could not load attendance' });
+  }
+});
+
+// One person's distance for each day of a month.
+router.get('/attendance/gps', requireRight('menu_hr_attendance'), async (req, res) => {
+  try {
+    const employee = await employeeInScope(req, req.query.employee_id);
+    if (!employee) return res.status(404).json({ success: false, message: 'Employee not found' });
+    const month = validMonth(req.query.month) || ymdIn().slice(0, 7);
+    const [days] = await req.db.execute(
+      `SELECT a.id, DATE_FORMAT(a.work_date, '%Y-%m-%d') AS date, a.check_in_at, a.check_out_at, a.check_out_reason, a.gps_km, a.gps_last_at,
+              (SELECT COUNT(*) FROM attendance_gps g WHERE g.attendance_id = a.id) AS points
+         FROM attendance a WHERE a.employee_id = ? AND a.check_in_at IS NOT NULL AND a.work_date BETWEEN ? AND ? ORDER BY a.work_date DESC`,
+      [employee.id, `${month}-01`, lastDayOf(month)]
+    );
+    return res.json({
+      success: true,
+      month,
+      name: employee.name,
+      total_km: money(days.reduce((sum, d) => sum + Number(d.gps_km), 0)),
+      days: days.map(({ check_out_reason, ...d }) => ({ ...d, gps_km: Number(d.gps_km), points: Number(d.points), closed: Boolean(d.check_out_at) && dutyComplete(check_out_reason) })),
+    });
+  } catch (err) {
+    console.error('[hr] gps month failed:', err.message);
+    return res.status(500).json({ success: false, message: 'Could not load the distance' });
+  }
+});
+
+// The way covered in one day, as a few points for a Google Maps link.
+router.get('/attendance/:id(\\d+)/route', requireRight('menu_hr_attendance'), async (req, res) => {
+  try {
+    const [[day]] = await req.db.execute('SELECT employee_id FROM attendance WHERE id = ?', [Number(req.params.id)]);
+    if (!day || !(await employeeInScope(req, day.employee_id))) return res.status(404).json({ success: false, message: 'Not found' });
+    const [points] = await req.db.execute('SELECT latitude, longitude FROM attendance_gps WHERE attendance_id = ? ORDER BY recorded_at, id', [Number(req.params.id)]);
+    return res.json({ success: true, points: samplePath(points).map((p) => [Number(p.latitude), Number(p.longitude)]) });
+  } catch (err) {
+    console.error('[hr] route failed:', err.message);
+    return res.status(500).json({ success: false, message: 'Could not load the route' });
   }
 });
 
@@ -973,7 +1259,7 @@ router.put('/attendance', requireRight('menu_hr_attendance'), async (req, res) =
       if (!note) return res.status(400).json({ success: false, message: 'Write the reason.' });
       if (date !== ymdIn()) return res.status(400).json({ success: false, message: 'Only today can be reopened.' });
       const [reopened] = await req.db.execute(
-        `UPDATE attendance SET check_out_reason = ?, early_minutes = 0, note = ?, changed_by = ?
+        `UPDATE attendance SET check_out_reason = ?, early_minutes = 0, overtime_minutes = IF(overtime_by_hr = 1, overtime_minutes, 0), note = ?, changed_by = ?
           WHERE employee_id = ? AND work_date = ? AND check_out_at IS NOT NULL AND (check_out_reason IS NULL OR check_out_reason = ?)`,
         [REOPENED, note, req.user.id, employee.id, date, HOME]
       );
@@ -982,10 +1268,17 @@ router.put('/attendance', requireRight('menu_hr_attendance'), async (req, res) =
     }
     if (!['present', 'leave', 'absent'].includes(req.body.status)) return res.status(400).json({ success: false, message: 'Choose present, leave or absent.' });
     if (!note) return res.status(400).json({ success: false, message: 'Write the reason.' });
+    // Overtime left empty stays as the clock worked it out. A day not worked has none.
+    const given = req.body.overtime_minutes;
+    const unset = given === undefined || given === null || given === '';
+    const overtime = req.body.status !== 'present' ? 0 : unset ? null : Number(given);
+    if (overtime !== null && (!Number.isInteger(overtime) || overtime < 0 || overtime > 720)) {
+      return res.status(400).json({ success: false, message: 'Overtime must be 0 to 720 minutes.' });
+    }
     await req.db.execute(
-      `INSERT INTO attendance (employee_id, work_date, status, note, changed_by) VALUES (?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE status = VALUES(status), note = VALUES(note), changed_by = VALUES(changed_by)`,
-      [employee.id, date, req.body.status, note, req.user.id]
+      `INSERT INTO attendance (employee_id, work_date, status, note, changed_by, overtime_minutes, overtime_by_hr) VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE status = VALUES(status), note = VALUES(note), changed_by = VALUES(changed_by)${overtime === null ? '' : ', overtime_minutes = VALUES(overtime_minutes), overtime_by_hr = VALUES(overtime_by_hr)'}`,
+      [employee.id, date, req.body.status, note, req.user.id, overtime || 0, req.body.status === 'present' && overtime !== null ? 1 : 0]
     );
     return res.json({ success: true, message: 'Saved' });
   } catch (err) {
@@ -1079,18 +1372,27 @@ function incentiveFor(employee, { present, absent, leave = 0, offSoFar = 0, notJ
   return { total: money(lines.reduce((sum, l) => sum + l.earned, 0)), lines };
 }
 
+/** What one hour of overtime pays this person, in a month of `days` days. */
+function overtimeRate(employee, days) {
+  const type = employee.overtime_type || 'salary';
+  if (type === 'fixed') return money(employee.overtime_rate);
+  if (!OVERTIME_TIMES[type]) return 0;
+  const hours = (employee.shift_start && employee.shift_end ? workMinutes(employee) : 480) / 60;
+  return money((Number(employee.monthly_salary || 0) / days / hours) * OVERTIME_TIMES[type]);
+}
+
 /**
  * One person's month. Salary is for the whole month, so a day is worth salary / days in the month.
  * Only days lost are deducted: an absent working day, or a day before joining. Weekly off and leave
  * are paid, and days still to come are not counted against anyone. Late days and hours are shown
- * for HR to judge; they take nothing off by themselves (use Deduction).
+ * for HR to judge; they take nothing off by themselves (use Deduction). Overtime is added at its hourly rate.
  */
 function monthFigures(employee, records, month, { bonus = 0, deduction = 0, today = ymdIn(), deliveries = 0, topPerformer = false } = {}) {
   const days = daysOf(month);
   const salary = money(employee.monthly_salary);
   const joined = employee.joined_on ? ymdIn(new Date(employee.joined_on)) : null;
   const byDate = new Map(records.map((r) => [r.date, r]));
-  const shiftMinutes = employee.shift_start && employee.shift_end ? shiftLength(employee.shift_start, employee.shift_end) : 0;
+  const shiftMinutes = employee.shift_start && employee.shift_end ? workMinutes(employee) : 0;
   let present = 0;
   let leave = 0;
   let absent = 0;
@@ -1104,6 +1406,8 @@ function monthFigures(employee, records, month, { bonus = 0, deduction = 0, toda
   let earlyMinutes = 0;
   let missedOut = 0;
   let offSoFar = 0;
+  let restMinutes = 0;
+  let overtimeMinutes = 0;
   for (const { date, weekday } of days) {
     if (joined && date < joined) { notJoined += 1; continue; }
     if (employee.weekly_off !== weekday) workingDays += 1;
@@ -1114,6 +1418,8 @@ function monthFigures(employee, records, month, { bonus = 0, deduction = 0, toda
       const late = Number(record.late_minutes || 0);
       if (late) { lateDays += 1; lateMinutes += late; }
       earlyMinutes += Number(record.early_minutes || 0);
+      restMinutes += Number(record.rest || 0);
+      overtimeMinutes += Number(record.overtime_minutes || 0);
       let worked = shiftMinutes; // a day HR entered by hand counts as the full shift
       if (record.checked_in) {
         if (record.span === null || record.span === undefined) {
@@ -1134,12 +1440,15 @@ function monthFigures(employee, records, month, { bonus = 0, deduction = 0, toda
   const lost = money(perDay * (absent + notJoined));
   const earned = incentiveFor(employee, { present, absent, leave, offSoFar, notJoined, deliveries, topPerformer });
   const incentive = earned.total;
-  const net = Math.max(0, money(salary - lost + incentive + Number(bonus) - Number(deduction)));
+  const hourly = overtimeRate(employee, days.length);
+  const overtimePay = money((overtimeMinutes / 60) * hourly);
+  const net = Math.max(0, money(salary - lost + overtimePay + incentive + Number(bonus) - Number(deduction)));
   return {
     days_in_month: days.length, working_days: workingDays, present, leave, absent, off, not_joined: notJoined,
     shift_name: employee.shift_name || null,
     worked_minutes: workedMinutes, required_minutes: workingDays * shiftMinutes, short_minutes: shortMinutes,
     late_days: lateDays, late_minutes: lateMinutes, early_minutes: earlyMinutes, missed_checkouts: missedOut,
+    rest_minutes: restMinutes, overtime_minutes: overtimeMinutes, overtime_rate: hourly, overtime: overtimePay,
     incentive_type: employee.incentive_type || 'none', incentive_amount: money(employee.incentive_amount), incentive_note: employee.incentive_note || null,
     incentive_lines: earned.lines, top_performer: Boolean(topPerformer),
     deliveries, incentive,
@@ -1180,9 +1489,25 @@ async function isTopPerformer(db, month, employee) {
   return topRidersByBranch(staff, delivered).has(Number(employee.rider_id));
 }
 
+// Every marked day of the month for these employees, with the minutes payroll counts.
+async function monthRecords(db, month, ids) {
+  const [records] = await db.execute(
+    `SELECT a.employee_id, DATE_FORMAT(a.work_date, '%Y-%m-%d') AS date, a.status, a.late_minutes, a.early_minutes, a.overtime_minutes, a.gps_km,
+            a.check_in_at IS NOT NULL AS checked_in, TIMESTAMPDIFF(MINUTE, a.check_in_at, a.check_out_at) AS span,
+            (SELECT COALESCE(SUM(TIMESTAMPDIFF(MINUTE, t.out_at, t.back_at)), 0) FROM attendance_trips t
+              WHERE t.attendance_id = a.id AND t.reason NOT IN (${DUTY_TRIPS.map(() => '?').join(', ')})) AS away,
+            (SELECT COALESCE(SUM(TIMESTAMPDIFF(MINUTE, t.out_at, t.back_at)), 0) FROM attendance_trips t
+              WHERE t.attendance_id = a.id AND t.reason = '${REST}') AS rest
+       FROM attendance a
+      WHERE a.work_date BETWEEN ? AND LAST_DAY(?) AND a.employee_id IN (${ids.map(() => '?').join(', ')})`,
+    [...DUTY_TRIPS, `${month}-01`, `${month}-01`, ...ids]
+  );
+  return records;
+}
+
 async function monthRows(db, month, branchId) {
   const [employees] = await db.execute(
-    `SELECT e.*, s.name AS shift_name, s.start_time AS shift_start, s.end_time AS shift_end,
+    `SELECT e.*, s.name AS shift_name, s.start_time AS shift_start, s.end_time AS shift_end, s.work_minutes AS shift_work_minutes,
             p.bonus, p.deduction, p.note, p.voucher_id, p.snapshot, v.voucher_number, v.status AS voucher_status
        FROM employees e
        LEFT JOIN shifts s ON s.id = e.shift_id
@@ -1192,25 +1517,18 @@ async function monthRows(db, month, branchId) {
     branchId === null ? [month] : [month, branchId]
   );
   if (!employees.length) return [];
-  const [records] = await db.execute(
-    `SELECT a.employee_id, DATE_FORMAT(a.work_date, '%Y-%m-%d') AS date, a.status, a.late_minutes, a.early_minutes,
-            a.check_in_at IS NOT NULL AS checked_in, TIMESTAMPDIFF(MINUTE, a.check_in_at, a.check_out_at) AS span,
-            (SELECT COALESCE(SUM(TIMESTAMPDIFF(MINUTE, t.out_at, t.back_at)), 0) FROM attendance_trips t
-              WHERE t.attendance_id = a.id AND t.reason NOT IN (${DUTY_TRIPS.map(() => '?').join(', ')})) AS away
-       FROM attendance a
-      WHERE a.work_date BETWEEN ? AND LAST_DAY(?) AND a.employee_id IN (${employees.map(() => '?').join(', ')})`,
-    [...DUTY_TRIPS, `${month}-01`, `${month}-01`, ...employees.map((e) => e.id)]
-  );
+  const records = await monthRecords(db, month, employees.map((e) => e.id));
   const riderStaff = employees.filter((e) => e.rider_id && e.is_active);
   const delivered = await deliveriesByRider(db, month, employees.filter((e) => e.rider_id).map((e) => e.rider_id));
   const best = topRidersByBranch(riderStaff, delivered);
   return employees.map((e) => {
+    const own = records.filter((r) => r.employee_id === e.id);
     // Once a voucher exists the line is frozen at what was sent, unless that voucher was cancelled.
     const frozen = e.voucher_id && e.voucher_status !== 'cancelled' && e.snapshot ? JSON.parse(e.snapshot) : null;
-    const figures = frozen || monthFigures(e, records.filter((r) => r.employee_id === e.id), month, { bonus: e.bonus || 0, deduction: e.deduction || 0, deliveries: delivered.get(Number(e.rider_id)) || 0, topPerformer: best.has(Number(e.rider_id)) });
+    const figures = frozen || monthFigures(e, own, month, { bonus: e.bonus || 0, deduction: e.deduction || 0, deliveries: delivered.get(Number(e.rider_id)) || 0, topPerformer: best.has(Number(e.rider_id)) });
     return {
       employee_id: e.id, name: e.name, designation: e.designation, branch_id: e.branch_id, user_id: e.user_id, rider_id: e.rider_id,
-      ...figures, note: e.note, voucher_number: frozen ? e.voucher_number : null, voucher_status: frozen ? e.voucher_status : null, locked: Boolean(frozen),
+      ...figures, gps_km: money(own.reduce((sum, r) => sum + Number(r.gps_km || 0), 0)), note: e.note, voucher_number: frozen ? e.voucher_number : null, voucher_status: frozen ? e.voucher_status : null, locked: Boolean(frozen),
     };
   });
 }
@@ -1224,8 +1542,8 @@ router.get('/attendance/monthly', requireRight('menu_hr_attendance', 'menu_hr_pa
     return res.json({
       success: true,
       month,
-      attendance: rows.map(({ employee_id, name, designation, days_in_month, working_days, present, leave, absent, off, late_days, worked_minutes, required_minutes, shift_name }) => ({
-        employee_id, name, designation, days_in_month, working_days, present, leave, absent, off, late_days, worked_minutes, required_minutes, shift_name,
+      attendance: rows.map(({ employee_id, name, designation, days_in_month, working_days, present, leave, absent, off, late_days, worked_minutes, required_minutes, shift_name, rest_minutes = 0, overtime_minutes = 0, gps_km }) => ({
+        employee_id, name, designation, days_in_month, working_days, present, leave, absent, off, late_days, worked_minutes, required_minutes, shift_name, rest_minutes, overtime_minutes, gps_km,
       })),
     });
   } catch (err) {
@@ -1247,7 +1565,7 @@ router.get('/payroll', requireRight('menu_hr_payroll'), async (req, res) => {
       payroll: rows,
       opens_on: lastDayOf(month),
       can_generate: ymdIn() >= lastDayOf(month),
-      totals: { salary: total('salary'), absence_deduction: total('absence_deduction'), incentive: total('incentive'), bonus: total('bonus'), deduction: total('deduction'), net: total('net') },
+      totals: { salary: total('salary'), absence_deduction: total('absence_deduction'), overtime: total('overtime'), incentive: total('incentive'), bonus: total('bonus'), deduction: total('deduction'), net: total('net') },
     });
   } catch (err) {
     console.error('[hr] payroll failed:', err.message);
@@ -1325,7 +1643,7 @@ router.post('/payroll/:employeeId(\\d+)/voucher', requireRight('menu_hr_payroll'
          (voucher_number, voucher_date, payee_name, payee_type, payee_id, amount, purpose, description, payment_method, status, prepared_by, branch_id, gl_account_code)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'cash', 'draft', ?, ?, ?)`,
       [number, ymdIn(), employee.name, rider ? 'rider' : 'employee', rider ? employee.rider_id : null, line.net,
-        `Salary ${month}`, `Payroll: worked ${line.present} of ${line.working_days} days, ${line.leave} leave, ${line.absent} absent, incentive ${line.incentive}`, req.user.id, employee.branch_id, SALARY_ACCOUNT]
+        `Salary ${month}`, `Payroll: worked ${line.present} of ${line.working_days} days, ${line.leave} leave, ${line.absent} absent, overtime ${durationText(line.overtime_minutes)} = ${line.overtime}, incentive ${line.incentive}`, req.user.id, employee.branch_id, SALARY_ACCOUNT]
     );
     const { employee_id: _id, name: _name, designation: _role, branch_id: _branch, user_id: _user, rider_id: _rider, note: _note, voucher_number: _number, voucher_status: _status, locked: _locked, ...figures } = line;
     const snapshot = JSON.stringify(figures);
@@ -1341,10 +1659,14 @@ router.post('/payroll/:employeeId(\\d+)/voucher', requireRight('menu_hr_payroll'
   }
 });
 
+router.addRiderGps = addRiderGps;
 router.monthFigures = monthFigures;
 router.matchFace = matchFace;
 // For the assistant (services/assistantHr.js): the same tables, day, reasons and shift rule as this screen.
-router.hr = { ensureTables, ymdIn, reasonLabel, daysOf, deliveriesByRider, incentiveList, isTopPerformer, TIME_ZONE, OPEN_SHIFT_HOURS, HOME };
+router.hr = { ensureTables, ymdIn, reasonLabel, daysOf, deliveriesByRider, incentiveList, isTopPerformer, openShift, currentDay, shiftOf, monthRecords, durationText, TIME_ZONE, HOME };
+router.dayMinutes = dayMinutes;
+router.shiftEndsAt = shiftEndsAt;
+router.earlyMinutes = earlyMinutes;
 router.lateBy = lateBy;
 router.earlyBy = earlyBy;
 router.shiftLength = shiftLength;

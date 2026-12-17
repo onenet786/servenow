@@ -11,7 +11,7 @@ const answers = (q) => {
   if (/AS new_orders/.test(q)) return [[{ new_orders: 2, to_deliver: 5, to_deliver_value: '4200.00', waiting_rider: 1, today_orders: 9, today_delivered: 6, today_cancelled: 1 }]];
   if (/AS riders_active/.test(q)) return [[{ riders_active: 6, riders_available: 4 }]];
   if (/AS minutes/.test(q)) return [[{ order_number: 'Ord1', status: 'ready', total_amount: '500', minutes: 50, store_name: 'Imran Broast', has_rider: 0 }]];
-  if (/FROM cash_payment_vouchers\s+GROUP BY/.test(q)) return [[{ status: 'draft', n: 1, amount: '1000' }, { status: 'approved', n: 50, amount: '1065154' }]];
+  if (/FROM cash_payment_vouchers.*GROUP BY/.test(q)) return [[{ status: 'draft', n: 1, amount: '1000', cash_count: 1 }, { status: 'approved', n: 50, amount: '1065154', cash_count: 0 }]];
   if (/FROM admin_expenses/.test(q)) return [[{ n: 2, amount: '300' }]];
   if (/AS cash, /.test(q)) return [[{ cash: '-53226.70', bank: '-2000', riders: '25639.50', stores: '25518.65' }]];
   if (/AS month_sale/.test(q)) return [[{ month_sale: '33413' }]];
@@ -43,6 +43,7 @@ test('dashboard: an admin gets the work and the money', async () => {
   assert.equal(body.operations.to_deliver_value, 4200);
   assert.equal(body.money.balances.cash, -53226.7);
   assert.equal(body.money.vouchers.approved_count, 50);
+  assert.deepEqual(body.money.vouchers.tabs, { draft: 'payment-vouchers', pending: 'payment-vouchers', approved: 'bank-payment-vouchers' });
   assert.equal(body.money.expenses.count, 2);
   assert.equal(body.money.top_stores[0].amount, 14530.25);
   assert.equal(body.money.chart.length, 12);

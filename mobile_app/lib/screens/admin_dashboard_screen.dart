@@ -1068,37 +1068,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
         ? Map<String, dynamic>.from(data['summary'] as Map)
         : <String, dynamic>{};
 
-    // Always sync total_store_credit directly with sales-by-payment-report
-    // to match Order Total / Total With Delivery (including delivery charges) from the web report
-    try {
-      final report = await ApiService.getSalesByPaymentReport(
-        token,
-        startDate: dateKey,
-        endDate: dateKey,
-      );
-      if (report['sales_by_payment'] is List) {
-        final rows = report['sales_by_payment'] as List<dynamic>;
-        double creditTotalWithDelivery = 0.0;
-        for (final row in rows) {
-          if (row is! Map) continue;
-          final saleType = (row['sale_type'] ?? row['store_payment_term'] ?? '')
-              .toString()
-              .trim()
-              .toLowerCase();
-          if (saleType.contains('credit')) {
-            final orderTotal = _toDouble(
-              row['total_with_delivery'] ??
-                  row['order_total'] ??
-                  row['net_sales'],
-            );
-            creditTotalWithDelivery += orderTotal;
-          }
-        }
-        summary['total_store_credit'] = creditTotalWithDelivery;
-        summary['store_credit'] = creditTotalWithDelivery;
-      }
-    } catch (e) {
-      _logger.w('Could not sync credit sales from sales-by-payment-report: $e');
+    // The same figure as "Total credit sale" below: the credit stores' items,
+    // without the delivery charges, which have their own tile.
+    if (dailySaleReport['credit_sale'] != null) {
+      summary['total_store_credit'] = _toDouble(dailySaleReport['credit_sale']);
+      summary['store_credit'] = summary['total_store_credit'];
     }
 
     data['summary'] = summary;

@@ -120,15 +120,15 @@
             else stand.textContent = field.value;
             copied[i].replaceWith(stand);
         });
-        copy.querySelectorAll('button, .action-buttons, script, style, .sn-combo-panel, [data-rt-skip]').forEach((n) => n.remove());
+        copy.querySelectorAll('button:not([data-rt-keep]), .action-buttons, script, style, .sn-combo-panel, [data-rt-skip]').forEach((n) => n.remove());
         // Lines that sit under each other on screen must not run together in the text.
-        copy.querySelectorAll('br, div, p, li, b, small, .hr-pill, .hr-sub, .hr-trip').forEach((n) => n.after(' '));
+        copy.querySelectorAll('br, div, p, li, b, small, .hr-km, .hr-pill, .hr-sub, .hr-trip').forEach((n) => n.after(' '));
         return clean(copy.textContent);
     }
 
     const isActionHead = (cell) => /^(actions?|manage|options?|operations?)$/i.test(clean(cell.textContent));
     const isTickHead = (cell) => !clean(cell.textContent) && !!cell.querySelector('input[type="checkbox"]');
-    const numeric = (text) => /^-?\s*(rs\.?|pkr)?\s*-?[\d,]+(\.\d+)?\s*%?$/i.test(text);
+    const numeric = (text) => /^-?\s*(rs\.?|pkr)?\s*-?[\d,]+(\.\d+)?\s*(%|km)?$/i.test(text);
 
     function rowOf(row, dropped) {
         const out = [];

@@ -45,6 +45,14 @@
     ['no_day_off', 'Amount for no day off all month (weekly off and holidays worked, no leave)'],
     ['top_deliveries', 'Best performer: most deliveries in the branch (riders)'],
   ];
+  const OVERTIMES = {
+    salary: () => 'Overtime from salary',
+    salary15: () => 'Overtime 1.5 times',
+    salary2: () => 'Overtime double',
+    fixed: (e) => `Overtime ${rupees(e.overtime_rate)} an hour`,
+    none: () => 'No overtime',
+  };
+  const overtimeText = (e) => (OVERTIMES[e.overtime_type] || OVERTIMES.salary)(e);
   // The list an employee can earn, or the older single incentive.
   const incentivesOf = (e) => (Array.isArray(e.incentives) && e.incentives.length ? e.incentives
     : (e.incentive_type && e.incentive_type !== 'none' ? [{ type: e.incentive_type, amount: e.incentive_amount, note: e.incentive_note }] : []));
@@ -90,7 +98,7 @@
       <td>${e.shift_name ? `<div class="hr-stack"><b>${esc(e.shift_name)}</b><small>${esc(shiftTime(e.shift_start, e.shift_end))}</small></div>` : '<span class="hr-none">No shift</span>'}</td>
       <td>${e.rider_id ? 'Rider login' : e.user_id ? 'Staff login' : '<span class="hr-none">No login</span>'}</td>
       <td>${esc(e.branch_name || '-')}</td>
-      <td class="hr-pay-only hr-num" style="${canSeePay ? '' : 'display:none'}">${rupees(e.monthly_salary)}</td>
+      <td class="hr-pay-only hr-num" style="${canSeePay ? '' : 'display:none'}"><div class="hr-stack"><b>${rupees(e.monthly_salary)}</b>${canSeePay ? `<small>${esc(overtimeText(e))}</small>` : ''}</div></td>
       <td class="hr-pay-only" style="${canSeePay ? '' : 'display:none'}">${esc(incentiveText(e)) || '<span class="hr-none">None</span>'}</td>
       <td>${e.is_active ? pill('good', 'Active') : pill('', 'Left')}</td>
       <td>${e.face_samples ? pill('good', 'Enrolled') : pill('warn', 'Not enrolled')}</td>
@@ -168,6 +176,11 @@
     $('hrIncentiveGroup').style.display = canSeePay ? '' : 'none';
   }
 
+  function showOvertime() {
+    $('hrOvertimeGroup').style.display = canSeePay ? '' : 'none';
+    $('hrOvertimeRateGroup').style.display = canSeePay && $('hrEmployeeOvertime').value === 'fixed' ? '' : 'none';
+  }
+
   function readIncentives() {
     return [...document.querySelectorAll('#hrIncentiveList .hr-incentive-row')].map((row) => ({
       type: row.querySelector('.hr-inc-type').value,
@@ -209,6 +222,9 @@
     $('hrEmployeeSalary').value = e.monthly_salary ?? '';
     $('hrEmployeeOff').value = e.weekly_off ?? '';
     showIncentive(incentivesOf(e));
+    $('hrEmployeeOvertime').value = e.overtime_type || 'salary';
+    $('hrEmployeeOvertimeRate').value = Number(e.overtime_rate) || '';
+    showOvertime();
     $('hrEmployeeJoined').value = e.joined_on ? new Date(e.joined_on).toLocaleDateString('en-CA', { timeZone: 'Asia/Karachi' }) : '';
     $('hrEmployeeActive').value = e.id && !e.is_active ? '0' : '1';
     $('hrEmployeeActiveGroup').style.display = e.id ? '' : 'none';
@@ -237,6 +253,8 @@
     if (canSeePay) {
       payload.monthly_salary = $('hrEmployeeSalary').value || 0;
       payload.incentives = readIncentives();
+      payload.overtime_type = $('hrEmployeeOvertime').value;
+      payload.overtime_rate = $('hrEmployeeOvertimeRate').value || 0;
     }
     try {
       const data = await api(id ? `/employees/${id}` : '/employees', { method: id ? 'PUT' : 'POST', body: JSON.stringify(payload) });
@@ -349,14 +367,72 @@
       ${t.has_out_photo ? `<a href="#" data-hr-photo="trip/${t.id}/out">Out</a>` : ''}
       ${t.has_back_photo ? `<a href="#" data-hr-photo="trip/${t.id}/back">Back</a>` : ''}</span></span>`).join('');
 
+  const kmText = (km) => `${Number(km || 0).toLocaleString('en-PK', { maximumFractionDigits: 1 })} km`;
+
+  // Distance on duty. Opens the month of that person, day by day.
+  function gpsCell(r, hasGps, sub = '') {
+    if (!hasGps) return '<span class="hr-none">-</span>';
+    return `<div class="hr-stack"><button type="button" class="hr-km" data-rt-keep data-hr-gps="${r.employee_id}">${kmText(r.gps_km)}</button>${sub}</div>`;
+  }
+
+  function gpsToday(r) {
+    const on = r.check_in_at && !r.check_out_at && r.gps_last_at;
+    return gpsCell(r, r.gps_last_at || Number(r.gps_km), on ? `<small>at ${esc(time(r.gps_last_at))}</small>` : '');
+  }
+
+  async function openGps(employeeId) {
+    const body = $('hrGpsBody');
+    const month = ($('hrAttendanceDate').value || today()).slice(0, 7);
+    $('hrGpsTitle').textContent = 'GPS distance';
+    $('hrGpsTotal').textContent = '';
+    body.innerHTML = loadingRow(5);
+    openModal('hrGpsModal');
+    try {
+      const data = await api(`/attendance/gps?employee_id=${encodeURIComponent(employeeId)}&month=${month}`);
+      $('hrGpsTitle').textContent = `${data.name}, ${longMonth(month)}`;
+      $('hrGpsTotal').textContent = kmText(data.total_km);
+      body.innerHTML = data.days.map((d) => `<tr>
+          <td>${esc(new Date(`${d.date}T00:00:00`).toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short' }))}</td>
+          <td>${esc(time(d.check_in_at))}</td>
+          <td>${d.closed ? esc(time(d.check_out_at)) : d.date === today() ? 'On duty' : '-'}</td>
+          <td class="hr-num"><b>${d.gps_last_at || d.gps_km ? kmText(d.gps_km) : '-'}</b></td>
+          <td>${d.points > 1 ? `<button type="button" class="btn-small btn-info" data-hr-route="${d.id}">Route</button>` : ''}</td>
+        </tr>`).join('') || empty(5, ICONS.day, 'No attendance this month.');
+    } catch (error) {
+      body.innerHTML = empty(5, 'fa-exclamation-circle', 'Could not load the distance.');
+    }
+  }
+
+  async function openRoute(id) {
+    const tab = window.open('', '_blank'); // opened now, or the browser blocks it after the request
+    try {
+      const { points } = await api(`/attendance/${id}/route`);
+      const url = `https://www.google.com/maps/dir/${points.map((p) => p.join(',')).join('/')}`;
+      if (tab) { tab.opener = null; tab.location = url; } else window.location = url;
+    } catch (error) {
+      if (tab) tab.close();
+      failed(error);
+    }
+  }
+
+  function hoursCell(r) {
+    if (r.worked_minutes === null || r.worked_minutes === undefined) return r.overtime_minutes ? `<div class="hr-stack"><small class="over">Overtime ${hoursText(r.overtime_minutes)}</small></div>` : '<span class="hr-none">-</span>';
+    return `<div class="hr-stack"><b>${hoursText(r.worked_minutes)}</b>${r.required_minutes ? `<small>of ${hoursText(r.required_minutes)}</small>` : ''}
+      ${r.rest_minutes ? `<small>Rest ${hoursText(r.rest_minutes)}</small>` : ''}${r.overtime_minutes ? `<small class="over">Overtime ${hoursText(r.overtime_minutes)}</small>` : ''}</div>`;
+  }
+
+  let marked = [];
+
   function attendanceRow(r) {
     const [kind, label] = STATUS[r.day_status] || ['', r.day_status];
     const inside = r.check_in_at && !r.check_out_at;
     return `<tr>
       <td>${person(r.name, [r.designation, r.shift_name ? `${r.shift_name}, ${shiftTime(r.shift_start, r.shift_end)}` : ''].filter(Boolean).join(' · '))}</td>
-      <td>${pill(kind, label)}${inside ? '<span class="hr-sub">In now</span>' : ''}${r.late_minutes ? `<span class="hr-sub">Late ${r.late_minutes} min</span>` : ''}${r.early_minutes ? `<span class="hr-sub">Left ${r.early_minutes} min early</span>` : ''}${r.check_out_at && r.check_out_reason === 'Going Home' ? '<span class="hr-sub">Duty complete</span>' : ''}</td>
+      <td>${pill(kind, label)}${inside ? '<span class="hr-sub">In now</span>' : ''}${r.resting ? `<span class="hr-sub hr-resting">Resting since ${esc(time(r.check_out_at))}</span>` : ''}${r.late_minutes ? `<span class="hr-sub">Late ${r.late_minutes} min</span>` : ''}${r.early_minutes ? `<span class="hr-sub">Left ${r.early_minutes} min early</span>` : ''}${r.check_out_at && r.check_out_reason === 'Going Home' ? '<span class="hr-sub">Duty complete</span>' : ''}</td>
       <td>${mark(r, 'in')}</td>
       <td>${mark(r, 'out')}</td>
+      <td>${hoursCell(r)}</td>
+      <td>${gpsToday(r)}</td>
       <td>${tripList(r)}${r.note ? `<span class="hr-sub">${esc(r.note)}</span>` : (r.trips.length ? '' : '<span class="hr-none">-</span>')}</td>
       <td><div class="hr-row-actions"><button type="button" class="btn-small btn-info" data-hr-correct="${r.employee_id}" data-hr-name="${esc(r.name)}">Correct</button></div></td>
     </tr>`;
@@ -367,6 +443,7 @@
     return [
       { label: 'Present', value: s.present, bar: percentOf(s.present, s.employees), note: `${percentOf(s.present, s.employees)}% of ${s.employees}`, icon: 'fa-user-check', tone: 'lead' },
       { label: 'In now', value: inNow, note: `${s.present - inNow} checked out`, icon: 'fa-door-open', tone: 'good' },
+      { label: 'Resting', value: s.resting || 0, icon: 'fa-mug-hot', tone: s.resting ? 'info' : '' },
       { label: 'Not marked', value: s.not_marked, note: 'Yet to arrive', icon: 'fa-hourglass-half', tone: s.not_marked ? 'warn' : '' },
       { label: 'Absent', value: s.absent, icon: 'fa-user-times', tone: s.absent ? 'bad' : '' },
       { label: 'On leave', value: s.leave, icon: 'fa-umbrella-beach', tone: 'info' },
@@ -382,14 +459,15 @@
     if (!dateBox.value) dateBox.value = today();
     refreshKioskButton();
     const body = $('hrAttendanceBody');
-    body.innerHTML = loadingRow(6);
+    body.innerHTML = loadingRow(8);
     try {
       const data = await api(`/attendance?date=${encodeURIComponent(dateBox.value)}`);
       $('hrAttendanceSummary').textContent = longDate(dateBox.value);
       $('hrAttendanceKpis').innerHTML = attendanceKpis(data.summary, data.attendance);
-      body.innerHTML = data.attendance.map(attendanceRow).join('') || empty(6, ICONS.day, 'No employees yet. Add them under Employees.');
+      marked = data.attendance;
+      body.innerHTML = marked.map(attendanceRow).join('') || empty(8, ICONS.day, 'No employees yet. Add them under Employees.');
     } catch (error) {
-      body.innerHTML = empty(6, 'fa-exclamation-circle', 'Could not load attendance.');
+      body.innerHTML = empty(8, 'fa-exclamation-circle', 'Could not load attendance.');
       failed(error);
     }
     loadHrMonth();
@@ -406,16 +484,19 @@
       shifts = (await api('/shifts')).shifts;
       body.innerHTML = shifts.map((s) => `<tr>
           <td><b>${esc(s.name)}</b></td>
-          <td>${esc(shiftTime(s.start_time, s.end_time))}</td>
+          <td><span class="hr-nowrap">${esc(clock(s.start_time))} to</span> <span class="hr-nowrap">${esc(clock(s.end_time))}</span></td>
           <td class="hr-num">${s.hours}</td>
+          <td class="hr-num"><b>${s.work_hours}</b></td>
+          <td class="hr-num">${s.rest_hours || '<span class="hr-none">-</span>'}</td>
           <td class="hr-num">${s.grace_minutes} min</td>
+          <td class="hr-num">${s.overtime_after_minutes} min</td>
           <td>${esc(s.branch_name || '-')}</td>
           <td class="hr-num">${s.employees}</td>
           <td><div class="hr-row-actions"><button type="button" class="btn-small btn-info" data-hr-shift-edit="${s.id}">Edit</button>
             <button type="button" class="btn-small btn-danger" data-hr-shift-remove="${s.id}">Remove</button></div></td>
-        </tr>`).join('') || empty(7, 'fa-clock', 'No shifts yet. Press Add Shift, then choose it for each employee.');
+        </tr>`).join('') || empty(10, 'fa-clock', 'No shifts yet. Press Add Shift, then choose it for each employee.');
     } catch (error) {
-      body.innerHTML = empty(7, 'fa-exclamation-circle', 'Could not load shifts.');
+      body.innerHTML = empty(10, 'fa-exclamation-circle', 'Could not load shifts.');
     }
   }
 
@@ -426,6 +507,8 @@
     $('hrShiftStart').value = String(s.start_time || '').slice(0, 5);
     $('hrShiftEnd').value = String(s.end_time || '').slice(0, 5);
     $('hrShiftGrace').value = s.grace_minutes ?? 10;
+    $('hrShiftWork').value = s.work_minutes ? s.work_hours : '';
+    $('hrShiftOvertime').value = s.overtime_after_minutes ?? 30;
     $('hrShiftTitle').textContent = s.id ? 'Edit Shift' : 'Add Shift';
     openModal('hrShiftModal');
   }
@@ -441,6 +524,8 @@
           start_time: $('hrShiftStart').value,
           end_time: $('hrShiftEnd').value,
           grace_minutes: $('hrShiftGrace').value,
+          work_hours: $('hrShiftWork').value,
+          overtime_after_minutes: $('hrShiftOvertime').value,
         }),
       });
       showSuccess('Saved', data.message);
@@ -603,10 +688,10 @@
       body.innerHTML = data.attendance.map((r) => {
         const rate = percentOf(Number(r.present) + Number(r.leave), Number(r.present) + Number(r.leave) + Number(r.absent));
         return `<tr><td>${person(r.name, r.shift_name || '')}</td><td class="hr-num">${r.working_days}</td><td class="hr-num">${r.present}</td><td class="hr-num">${r.leave}</td><td class="hr-num">${r.absent}</td><td class="hr-num">${r.off}</td>
-          <td class="hr-num">${r.late_days}</td><td class="hr-num">${hoursText(r.worked_minutes)}</td><td><div class="hr-rate">${meter(rate)}<b>${rate}%</b></div></td></tr>`;
-      }).join('') || empty(9, ICONS.month, 'Nothing yet.');
+          <td class="hr-num">${r.late_days}</td><td class="hr-num">${hoursText(r.worked_minutes)}</td><td class="hr-num">${hoursText(r.rest_minutes)}</td><td class="hr-num">${hoursText(r.overtime_minutes)}</td><td class="hr-num">${gpsCell(r, Number(r.gps_km))}</td><td><div class="hr-rate">${meter(rate)}<b>${rate}%</b></div></td></tr>`;
+      }).join('') || empty(12, ICONS.month, 'Nothing yet.');
     } catch (error) {
-      body.innerHTML = empty(9, 'fa-exclamation-circle', 'Could not load the month.');
+      body.innerHTML = empty(12, 'fa-exclamation-circle', 'Could not load the month.');
     }
   }
 
@@ -629,6 +714,9 @@
   function openCorrection(employeeId, name) {
     $('hrCorrectEmployee').value = employeeId;
     $('hrCorrectName').textContent = `${name}, ${$('hrAttendanceDate').value}`;
+    const row = marked.find((r) => r.employee_id === Number(employeeId));
+    $('hrCorrectOvertime').value = row?.overtime_by_hr ? row.overtime_minutes : '';
+    $('hrCorrectOvertimeGroup').style.display = '';
     $('hrCorrectStatus').value = 'present';
     $('hrCorrectNote').value = '';
     openModal('hrCorrectModal');
@@ -644,6 +732,7 @@
           date: $('hrAttendanceDate').value,
           status: $('hrCorrectStatus').value,
           note: $('hrCorrectNote').value,
+          overtime_minutes: $('hrCorrectOvertime').value,
         }),
       });
       showSuccess('Saved', data.message);
@@ -661,7 +750,7 @@
     const lockedValue = (value) => esc(rupees(value));
     const money = (name, value) => `<input type="number" min="0" step="1" class="form-control hr-money-input ${name}" value="${Number(value)}" aria-label="${name === 'hr-bonus' ? 'Bonus' : 'Deduction'}">`;
     const lost = Number(r.absent) + Number(r.not_joined);
-    const hours = r.required_minutes ? `${hoursText(r.worked_minutes)} of ${hoursText(r.required_minutes)}` : hoursText(r.worked_minutes);
+    const overtime = !r.overtime_minutes ? [] : Number(r.overtime_rate) ? [hoursText(r.overtime_minutes), `at ${rupees(r.overtime_rate)}`] : [hoursText(r.overtime_minutes), 'not paid'];
     const flags = [
       r.late_days ? `Late ${r.late_days} ${r.late_days === 1 ? 'day' : 'days'}` : '',
       r.short_minutes ? `Short ${hoursText(r.short_minutes)}` : '',
@@ -670,9 +759,10 @@
     return `<tr data-hr-pay="${r.employee_id}">
       <td>${person(r.name, r.shift_name || 'No shift')}</td>
       <td><div class="hr-stack"><b>${r.present} of ${r.working_days ?? r.days_in_month} worked</b><small>${r.days_in_month} in month, ${r.off} off</small><small class="${lost ? 'warn' : ''}">${r.leave} leave, ${lost} lost</small></div></td>
-      <td><div class="hr-stack"><b>${hours}</b>${flags.map((f) => `<small class="warn">${esc(f)}</small>`).join('')}</div></td>
+      <td><div class="hr-stack"><b>${hoursText(r.worked_minutes)}</b>${r.required_minutes ? `<small>of ${hoursText(r.required_minutes)}</small>` : ''}${flags.map((f) => `<small class="warn">${esc(f)}</small>`).join('')}</div></td>
       <td class="hr-num">${rupees(r.salary)}</td>
       <td class="hr-num">${rupees(r.absence_deduction)}</td>
+      <td class="hr-num"><div class="hr-stack"><b>${rupees(r.overtime)}</b>${overtime.map((t) => `<small>${esc(t)}</small>`).join('')}</div></td>
       <td class="hr-num"><div class="hr-stack"><b>${rupees(r.incentive)}</b>${earnedText(r).map((t) => `<small>${esc(t)}</small>`).join('')}</div></td>
       <td class="hr-num">${r.locked ? lockedValue(r.bonus) : money('hr-bonus', r.bonus)}</td>
       <td class="hr-num">${r.locked ? lockedValue(r.deduction) : money('hr-deduction', r.deduction)}</td>
@@ -686,7 +776,7 @@
     if (!monthBox.value) monthBox.value = today().slice(0, 7);
     const body = $('hrPayrollBody');
     const foot = $('hrPayrollFoot');
-    body.innerHTML = loadingRow(10);
+    body.innerHTML = loadingRow(11);
     foot.innerHTML = '';
     try {
       const data = await api(`/payroll?month=${monthBox.value}`);
@@ -697,23 +787,24 @@
       const gate = $('hrPayrollGate');
       gate.textContent = payrollOpen ? 'Open: vouchers can be created' : `Opens on ${new Date(`${data.opens_on}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })}, the last day of the month`;
       gate.className = `hr-pill ${payrollOpen ? 'good' : 'warn'}`;
-      body.innerHTML = rows.map(payrollRow).join('') || empty(10, ICONS.pay, 'No employees yet.');
+      body.innerHTML = rows.map(payrollRow).join('') || empty(11, ICONS.pay, 'No employees yet.');
       if (rows.length) {
         foot.innerHTML = `<tr><td>Total</td><td></td><td></td><td class="hr-num">${rupees(t.salary)}</td><td class="hr-num">${rupees(t.absence_deduction)}</td>
-          <td class="hr-num">${rupees(t.incentive)}</td><td class="hr-num">${rupees(t.bonus)}</td><td class="hr-num">${rupees(t.deduction)}</td><td class="hr-num hr-net">${rupees(t.net)}</td><td></td></tr>`;
+          <td class="hr-num">${rupees(t.overtime)}</td><td class="hr-num">${rupees(t.incentive)}</td><td class="hr-num">${rupees(t.bonus)}</td><td class="hr-num">${rupees(t.deduction)}</td><td class="hr-num hr-net">${rupees(t.net)}</td><td></td></tr>`;
       }
       $('hrPayrollTotals').textContent = `${longMonth(monthBox.value)}: ${rows.length} employees`;
       $('hrPayrollKpis').innerHTML = [
         { label: 'Net pay', value: rupees(t.net), note: longMonth(monthBox.value), icon: ICONS.pay, tone: 'lead' },
         { label: 'Salaries', value: rupees(t.salary), icon: 'fa-money-bill-wave', tone: 'good' },
         { label: 'Absence', value: rupees(t.absence_deduction), icon: 'fa-user-times', tone: Number(t.absence_deduction) ? 'bad' : '' },
+        { label: 'Overtime', value: rupees(t.overtime), icon: 'fa-business-time', tone: 'info' },
         { label: 'Incentives', value: rupees(t.incentive), icon: 'fa-star', tone: 'info' },
         { label: 'Bonus', value: rupees(t.bonus), icon: 'fa-gift', tone: 'info' },
         { label: 'Deductions', value: rupees(t.deduction), icon: 'fa-minus-circle', tone: Number(t.deduction) ? 'warn' : '' },
         { label: 'Vouchers', value: `${paid} / ${rows.length}`, bar: percentOf(paid, rows.length), icon: 'fa-file-invoice', tone: 'good' },
       ].map(kpi).join('');
     } catch (error) {
-      body.innerHTML = empty(10, 'fa-exclamation-circle', 'Could not load payroll.');
+      body.innerHTML = empty(11, 'fa-exclamation-circle', 'Could not load payroll.');
       failed(error);
     }
   }
@@ -786,7 +877,11 @@
     if (day) shiftDay(Number(day.dataset.hrDay));
     const month = target.closest?.('[data-hr-month]');
     if (month) shiftMonth(Number(month.dataset.hrMonth));
+    const gps = target.closest?.('[data-hr-gps]');
     const correct = target.closest?.('[data-hr-correct]');
+    if (gps) openGps(gps.dataset.hrGps);
+    const route = target.closest?.('[data-hr-route]');
+    if (route) openRoute(route.dataset.hrRoute);
     if (correct) openCorrection(correct.dataset.hrCorrect, correct.dataset.hrName);
     const voucher = target.closest?.('[data-hr-voucher]');
     if (voucher) createVoucher(voucher.closest('tr'));
@@ -799,6 +894,8 @@
   document.addEventListener('change', (event) => {
     if (event.target.id === 'hrAttendanceDate') loadHrAttendance();
     if (event.target.id === 'hrPayrollMonth') loadHrPayroll();
+    if (event.target.id === 'hrEmployeeOvertime') showOvertime();
+    if (event.target.id === 'hrCorrectStatus') $('hrCorrectOvertimeGroup').style.display = event.target.value === 'present' ? '' : 'none';
     if (event.target.classList?.contains('hr-bonus') || event.target.classList?.contains('hr-deduction')) {
       savePayLine(event.target.closest('tr')).then(loadHrPayroll).catch(failed);
     }

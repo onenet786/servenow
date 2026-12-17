@@ -307,6 +307,7 @@ class _AppUpdateOverlayState extends State<_AppUpdateOverlay>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      Provider.of<AuthProvider>(context, listen: false).refreshDutyTracking();
       _refreshUpdateStatusIfNeeded(force: true);
     }
   }

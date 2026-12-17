@@ -8,7 +8,7 @@
 //     worked out the same way as the payroll screen. It needs no HR right: it only ever shows the asker.
 const hrRouter = require('../routes/hr');
 
-const { ensureTables, ymdIn, reasonLabel, daysOf, TIME_ZONE, OPEN_SHIFT_HOURS, HOME } = hrRouter.hr;
+const { ensureTables, ymdIn, reasonLabel, daysOf, openShift, currentDay, shiftOf, monthRecords, durationText, TIME_ZONE, HOME } = hrRouter.hr;
 const HOME_LABEL = reasonLabel(HOME);
 
 /** "9:05 AM" in Karachi, from a DATETIME (a Date from the driver, or text in tests). */
@@ -71,6 +71,10 @@ function shapeHrReport(key, body, { employeeId = null, today = ymdIn() } = {}) {
       ...(isToday ? { now: whereNow(r) } : {}),
       ...(r.check_out_at && r.check_out_reason && r.check_out_reason !== HOME_LABEL ? { left_for: r.check_out_reason } : {}),
       went_out: (r.trips || []).length ? r.trips.map((t) => ({ reason: t.reason, out: clock(t.out_at), back: clock(t.back_at) })) : undefined,
+      worked: r.worked_minutes ? durationText(r.worked_minutes) : undefined,
+      rest: r.rest_minutes ? durationText(r.rest_minutes) : undefined,
+      overtime: r.overtime_minutes ? durationText(r.overtime_minutes) : undefined,
+      gps_km: r.gps_last_at || Number(r.gps_km) ? Number(r.gps_km) : undefined,
       note: r.note || undefined,
     }));
     const summary = { ...(body.summary || {}) };
@@ -96,7 +100,7 @@ function shapeHrReport(key, body, { employeeId = null, today = ymdIn() } = {}) {
       ...r,
       paid: r.voucher_number ? `Voucher ${r.voucher_number} (${r.voucher_status})` : 'Not yet',
     }));
-    return { month: body.month, payroll: rows, ...(employeeId ? {} : { totals: body.totals }), pay_note: 'Net = salary − absent days + bonus − deduction. Lines with a voucher are final.' };
+    return { month: body.month, payroll: rows, ...(employeeId ? {} : { totals: body.totals }), pay_note: 'Net = salary − absent days + overtime + incentive + bonus − deduction. Lines with a voucher are final.' };
   }
   return body;
 }
@@ -122,13 +126,7 @@ async function myAttendance(db, args, user) {
   const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(String(args.month || '')) ? String(args.month) : today.slice(0, 7);
 
   // Today: a shift still open from last night counts, as on the attendance screen.
-  const [open] = await db.execute(
-    `SELECT * FROM attendance WHERE employee_id = ? AND check_in_at IS NOT NULL AND check_out_at IS NULL
-       AND check_in_at >= NOW() - INTERVAL ${OPEN_SHIFT_HOURS} HOUR ORDER BY check_in_at DESC LIMIT 1`,
-    [employee.id]
-  );
-  const [todays] = await db.execute('SELECT * FROM attendance WHERE employee_id = ? AND work_date = ?', [employee.id, today]);
-  const day = open[0] || todays[0] || null;
+  const day = (await openShift(db, employee.id)) || (await currentDay(db, employee.id, today));
   const [trips] = day ? await db.execute('SELECT reason, out_at, back_at FROM attendance_trips WHERE attendance_id = ? ORDER BY out_at', [day.id]) : [[]];
   const weekday = new Date(`${today}T00:00:00Z`).getUTCDay();
   const todayStatus = day ? day.status : Number(employee.weekly_off) === weekday ? 'off' : 'not_marked';
@@ -139,14 +137,14 @@ async function myAttendance(db, args, user) {
     checked_out: clock(day && day.check_out_at),
     now: day ? whereNow({ ...day, day_status: todayStatus, check_out_reason: day.check_out_at ? reasonLabel(day.check_out_reason) : null }) : todayStatus === 'off' ? 'Weekly off' : 'Not checked in',
     went_out: trips.length ? trips.map((t) => ({ reason: reasonLabel(t.reason), out: clock(t.out_at), back: clock(t.back_at) })) : undefined,
+    gps_km: day && (day.gps_last_at || Number(day.gps_km)) ? Number(day.gps_km) : undefined,
     next_step: !day || day.check_out_at ? 'Check in' : 'Check out (choose why, if coming back)',
   };
 
   // The month, worked out exactly like the payroll screen (a final voucher wins).
-  const [records] = await db.execute(
-    `SELECT DATE_FORMAT(work_date, '%Y-%m-%d') AS date, status FROM attendance WHERE employee_id = ? AND work_date BETWEEN ? AND LAST_DAY(?)`,
-    [employee.id, `${month}-01`, `${month}-01`]
-  );
+  const records = await monthRecords(db, month, [employee.id]);
+  const shift = await shiftOf(db, employee);
+  if (shift) Object.assign(employee, { shift_name: shift.name, shift_start: shift.start_time, shift_end: shift.end_time, shift_work_minutes: shift.work_minutes });
   const [lines] = await db.execute(
     `SELECT p.bonus, p.deduction, p.snapshot, p.voucher_id, v.voucher_number, v.status AS voucher_status
        FROM payroll_lines p LEFT JOIN cash_payment_vouchers v ON v.id = p.voucher_id WHERE p.month = ? AND p.employee_id = ?`,
@@ -188,6 +186,12 @@ async function myAttendance(db, args, user) {
       currency: 'PKR',
       salary: figures.salary,
       absence_deduction: figures.absence_deduction,
+      worked: durationText(figures.worked_minutes || 0),
+      rest: durationText(figures.rest_minutes || 0),
+      overtime: durationText(figures.overtime_minutes || 0),
+      overtime_pay: figures.overtime || 0,
+      gps_km: Math.round(records.reduce((sum, r) => sum + Number(r.gps_km || 0), 0) * 100) / 100,
+      incentive: figures.incentive || 0,
       bonus: figures.bonus,
       deduction: figures.deduction,
       net: figures.net,

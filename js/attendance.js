@@ -20,6 +20,7 @@
   let action = null;
   let stream = null;
   let reason = 'home';
+  let resting = false;
 
   function tick() {
     $('clock').textContent = new Date().toLocaleTimeString('en-PK', { hour: 'numeric', minute: '2-digit' });
@@ -88,7 +89,7 @@
   }
 
   function refreshButton() {
-    const label = action === 'out' ? 'Check Out' : 'Check In';
+    const label = action === 'out' ? 'Check Out' : resting ? 'End Rest' : 'Check In';
     const missing = !cameraReady ? 'Waiting for camera...' : phone && !position ? 'Waiting for location...' : '';
     button.textContent = missing || label;
     button.disabled = Boolean(missing);
@@ -191,6 +192,11 @@
         return;
       }
       action = me.next_action;
+      resting = me.away?.reason === 'rest';
+      if (me.away) {
+        const since = new Date(me.away.since).toLocaleTimeString('en-PK', { hour: 'numeric', minute: '2-digit' });
+        $('today').textContent += ` · ${resting ? 'Resting' : `Out: ${me.away.label}`} since ${since}`;
+      }
       if (action === 'out') {
         showReasons(me.reasons);
       }

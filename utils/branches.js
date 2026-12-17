@@ -12,10 +12,11 @@
 
 const DEFAULT_BRANCH_ID = 1;
 
-// The one account that may create, change, open or close branches. Checked against the
+// The owner accounts (super admins): branches, backups, and voiding or unapproving vouchers.
+// Both have the same rights. Checked against the
 // database, never the token; every other account is told the feature does not exist.
-const OWNER_EMAIL = 'admin@servenow.com';
-const isOwnerEmail = (email) => String(email || '').trim().toLowerCase() === OWNER_EMAIL;
+const OWNER_EMAILS = new Set(['admin@servenow.com', 'nazir@servenow.pk']);
+const isOwnerEmail = (email) => OWNER_EMAILS.has(String(email || '').trim().toLowerCase());
 const STAFF_TYPES = new Set(['admin', 'standard_user']);
 
 const BRANCH_CACHE_MS = 30 * 1000;
@@ -188,7 +189,7 @@ function staffRoomFor(user) {
 
 module.exports = {
     DEFAULT_BRANCH_ID,
-    OWNER_EMAIL,
+    OWNER_EMAILS,
     isOwnerEmail,
     STAFF_TYPES,
     clearBranchCache,

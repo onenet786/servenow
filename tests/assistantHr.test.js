@@ -141,7 +141,7 @@ function riderDb({ onStaff = true, open = null } = {}) {
     if (/FROM attendance WHERE employee_id = \? AND check_in_at IS NOT NULL AND check_out_at IS NULL/.test(q)) return [open ? [open] : []];
     if (/SELECT \* FROM attendance WHERE employee_id = \? AND work_date = \?/.test(q)) return [[]];
     if (/FROM attendance_trips WHERE attendance_id = \?/.test(q)) return [[{ reason: 'lunch', out_at: '2026-11-02T07:00:00.000Z', back_at: '2026-11-02T07:30:00.000Z' }]];
-    if (/DATE_FORMAT\(work_date, '%Y-%m-%d'\) AS date, status FROM attendance WHERE employee_id = \?/.test(q)) return [octoberRecords()];
+    if (/DATE_FORMAT\(a\.work_date, '%Y-%m-%d'\) AS date, a\.status/.test(q)) return [octoberRecords()];
     if (/FROM payroll_lines p/.test(q)) return [[{ bonus: '500.00', deduction: '0.00', snapshot: null, voucher_id: null }]];
     return undefined;
   });

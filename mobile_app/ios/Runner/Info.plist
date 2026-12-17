@@ -51,7 +51,7 @@
 		<string>remote-notification</string>
 	</array>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>ServeNow uses your location to show nearby stores and live rider updates.</string>
+	<string>ServeNow uses your location to show nearby stores, for live rider updates and, for staff on duty, to record the distance covered.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>ServeNow needs background location for active rider deliveries so admins and customers can track movement live.</string>
 	<key>NSLocationAlwaysUsageDescription</key>

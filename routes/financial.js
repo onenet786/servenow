@@ -1,6 +1,6 @@
 const express = require('express');
 const { body, validationResult } = require('express-validator');
-const { authenticateToken, requireAdmin, requirePermission, staffHasRight } = require('../middleware/auth');
+const { requireOwner, authenticateToken, requireAdmin, requirePermission, staffHasRight } = require('../middleware/auth');
 const { applyWalletDelta } = require('../utils/walletBalance');
 const { checkDocumentUpdate, makerCheckerApplies } = require('../utils/financeControls');
 const { recordFinancialTransaction } = require('../utils/dbHelpers');
@@ -8,7 +8,9 @@ const ledger = require('../services/ledger');
 const storeAccount = require('../utils/storeAccount');
 const riderCash = require('../utils/riderCash');
 const { REPORTS } = require('../services/reportsCentre');
+const { centreRight, CENTRE_RIGHTS } = require('../utils/rightsCatalog');
 const dayBookService = require('../services/cashDayBook');
+const corrections = require('../services/voucherCorrections');
 const { staffScope, toBranchId } = require('../utils/branches');
 const { applyBranchScope, documentBranch, journalVoucherBranch, unscoped } = require('../utils/branchFinance');
 const fs = require('fs');
@@ -608,9 +610,9 @@ router.use(async (req, res, next) => {
         if (!method) requiredPerm = req.method === 'GET' ? [cashRight, bankRight] : [cashRight, bankRight];
         else requiredPerm = method === 'cash' ? cashRight : bankRight;
     }
-    else if (path === '/daybook-opening') requiredPerm = req.method === 'GET' ? 'report_centre_accounts' : null; // only an admin sets it
+    else if (path === '/daybook-opening') requiredPerm = req.method === 'GET' ? centreRight('day-book') : null; // only an admin sets it
     else if (path.startsWith('/riders/')) requiredPerm = 'menu_financial_rider_cash';
-    else if (path === '/entities' || path === '/voucher-accounts') requiredPerm = ['menu_financial_cpv', 'menu_financial_bpv', 'menu_financial_crv', 'menu_financial_brv', 'menu_financial_jnv', 'menu_financial_rider_cash', 'menu_financial_settlements', 'menu_financial_expenses', 'report_centre_riders', 'report_centre_stores', 'report_centre_sales', 'report_store_payments'];
+    else if (path === '/entities' || path === '/voucher-accounts') requiredPerm = ['menu_financial_cpv', 'menu_financial_bpv', 'menu_financial_crv', 'menu_financial_brv', 'menu_financial_jnv', 'menu_financial_rider_cash', 'menu_financial_settlements', 'menu_financial_expenses', 'report_store_payments', ...CENTRE_RIGHTS];
     else if (path.startsWith('/store-settlements')) requiredPerm = 'menu_financial_settlements';
     else if (path.startsWith('/expenses')) requiredPerm = 'menu_financial_expenses';
     else if (path.startsWith('/rider-cash')) requiredPerm = 'menu_financial_rider_cash';
@@ -743,6 +745,41 @@ router.use(async (req, res, next) => {
     }
 });
 
+// Void and unapprove: owner accounts only (anyone else is told it does not exist). The branch check
+// above has already matched the document. A preview changes nothing: it says what would happen.
+const CORRECTION_PATHS = [
+    ['/payment-vouchers', 'payment_voucher'], ['/receipt-vouchers', 'receipt_voucher'],
+    ['/expenses', 'expense'], ['/journal-vouchers', 'journal_voucher'],
+];
+for (const [base, type] of CORRECTION_PATHS) {
+    router.post(`${base}/:id(\\d+)/:action(void|unapprove)`, requireOwner, async (req, res) => {
+        try {
+            const preview = req.body?.preview === true;
+            const result = await corrections.correct(req.db, {
+                type, id: Number(req.params.id), action: req.params.action, preview,
+                reason: req.body?.reason, expectedStatus: req.body?.expected_status, user: req.user
+            });
+            if (!preview) ledger.markLedgerStale();
+            res.json({ success: true, result });
+        } catch (error) {
+            if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
+            console.error(`Error in ${req.params.action} of ${type} ${req.params.id}:`, error);
+            res.status(500).json({ success: false, message: 'Could not do this. Nothing was changed.' });
+        }
+    });
+    router.get(`${base}/:id(\\d+)/corrections`, async (req, res) => {
+        try {
+            const scope = staffScope(req.user);
+            const [rows] = await req.db.execute(`SELECT branch_id FROM ${corrections.DOCS[type].table} WHERE id = ?`, [Number(req.params.id)]);
+            if (!rows.length || (scope !== null && toBranchId(rows[0].branch_id) !== scope)) return res.status(404).json({ success: false, message: 'Not found' });
+            res.json({ success: true, corrections: await corrections.history(req.db, type, Number(req.params.id)) });
+        } catch (error) {
+            console.error('Error reading corrections:', error);
+            res.status(500).json({ success: false, message: 'Could not read the history' });
+        }
+    });
+}
+
 router.get('/dashboard', async (req, res) => {
     try {
         const { period = 'all' } = req.query;
@@ -773,7 +810,7 @@ router.get('/dashboard', async (req, res) => {
 
         const ftPeriod = buildPeriodFilter('ft.created_at');
         const ftWhere = [
-            "COALESCE(ft.status, '') <> 'cancelled'",
+            "COALESCE(ft.status, '') NOT IN ('cancelled', 'reversed')",
             ftPeriod.clause || null
         ].filter(Boolean);
 
@@ -786,7 +823,7 @@ router.get('/dashboard', async (req, res) => {
         );
 
         const cpvPeriod = buildPeriodFilter('voucher_date');
-        const cpvWhere = ["status = 'paid'", cpvPeriod.clause || null].filter(Boolean);
+        const cpvWhere = ["status IN ('approved', 'paid')", cpvPeriod.clause || null].filter(Boolean);
         const [paymentVouchers] = await req.db.execute(
             `SELECT SUM(amount) as total FROM cash_payment_vouchers WHERE ${cpvWhere.join(' AND ')}`,
             cpvPeriod.params
@@ -1036,7 +1073,7 @@ router.get('/dashboard', async (req, res) => {
                 income: pl.income.map(({ code, name, amount }) => ({ code, name, amount })),
                 expenses: pl.expenses.map(({ code, name, amount }) => ({ code, name, amount })),
                 office_cash: balanceOf('1000'),
-                bank: balanceOf('1010'),
+                bank: Number(ledger.bankCodes().reduce((sum, code) => sum + balanceOf(code), 0).toFixed(2)),
                 rider_cash_receivable: balanceOf('1100'),
                 store_payables: -balanceOf('2000'),
                 customer_wallets: -balanceOf('2100'),
@@ -1321,6 +1358,7 @@ router.get('/payment-vouchers', async (req, res) => {
             params
         );
 
+        await corrections.attach(req.db, 'payment_voucher', vouchers);
         res.json({
             success: true,
             vouchers,
@@ -1350,8 +1388,16 @@ router.get('/entities', async (req, res) => {
             const [riders] = await req.db.execute('SELECT id, CONCAT(first_name, " ", last_name) as name FROM riders ORDER BY first_name');
             data = riders;
         } else if (type === 'employee') {
-            const [employees] = await req.db.execute('SELECT id, CONCAT(first_name, " ", last_name) as name FROM users WHERE user_type IN ("admin", "staff") ORDER BY first_name');
-            data = employees;
+            const [admins] = await req.db.execute('SELECT id, CONCAT(first_name, " ", last_name) as name FROM users WHERE user_type IN ("admin", "staff") ORDER BY first_name');
+            // Staff from HR go by name only ("emp-3"): a payment to them must never touch a wallet.
+            let staff = [];
+            try {
+                [staff] = await req.db.execute(`SELECT id, name FROM employees WHERE is_active = 1${req.branchId ? ' AND branch_id = ?' : ''} ORDER BY name`, req.branchId ? [req.branchId] : []);
+            } catch (error) {
+                if (error.errno !== 1146) throw error; // HR not set up yet
+            }
+            const named = new Set(admins.map((a) => String(a.name).trim().toLowerCase()));
+            data = [...staff.filter((s) => !named.has(String(s.name).trim().toLowerCase())).map((s) => ({ id: `emp-${s.id}`, name: s.name })), ...admins];
         } else if (type === 'expense') {
             const [expenses] = await req.db.execute(`
                 SELECT DISTINCT name FROM (
@@ -1390,8 +1436,43 @@ router.get('/voucher-accounts', async (req, res) => {
 });
 
 // A change to the ledger account on a saved voucher: null when the request names none.
+// A change to the bank account (or from bank to cash) on a saved voucher: null when the request names neither.
+async function bankAccountChange(req, table, id) {
+    if (req.body.bank_account_code === undefined && req.body.payment_method === undefined) return null;
+    await ledger.ensureLedgerSchemaOnce(req.db);
+    const [rows] = await req.db.execute(`SELECT * FROM ${table} WHERE id = ?`, [id]);
+    if (!rows.length) return null;
+    return ledger.chooseBankAccount(req.body.payment_method || rows[0].payment_method,
+        req.body.bank_account_code !== undefined ? req.body.bank_account_code : rows[0].bank_account_code);
+}
+
+// What a person must confirm before a voucher is approved ({ question }), or a mistake that stops it ({ error }).
+// It looks at the voucher as it will be approved, with any change sent in the same request.
+async function approvalQuestions(req, kind, saved) {
+    const voucher = { ...saved };
+    for (const key of ['payee_name', 'payee_id', 'payer_name', 'purpose', 'gl_account_code', 'bank_account_code', 'payment_method']) {
+        if (req.body[key] !== undefined) voucher[key] = req.body[key];
+    }
+    if (ledger.voucherAccountCode(kind, voucher) === ledger.moneyAccount(voucher.payment_method, voucher.bank_account_code)) {
+        return { error: `${voucher.voucher_number} has the same account on both sides. Press Edit and choose the other side of the voucher.` };
+    }
+    if (req.body.confirm_old === true) return {};
+    const [banks] = await req.db.execute('SELECT name FROM banks');
+    // A hand-in entered on the payment form: the amount is exactly the cash the rider is holding.
+    let handIn = null;
+    if (kind === 'payment' && voucher.payee_type === 'rider' && voucher.payee_id) {
+        const [held] = await req.db.execute('SELECT balance FROM wallets WHERE rider_id = ?', [voucher.payee_id]);
+        const balance = Number(held[0]?.balance || 0);
+        if (balance >= 1 && Math.abs(balance - Number(req.body.amount || voucher.amount)) < 1) {
+            handIn = `${voucher.payee_name} is holding Rs ${balance.toFixed(2)} of office cash, the same as this voucher. If the rider GAVE you this money, press Cancel: it needs a Receipt Voucher, not a Payment Voucher. Press OK only if you paid the rider.`;
+        }
+    }
+    return { question: [oldDraftWarning(voucher, false), ledger.bankPartyWarning(kind, voucher, banks.map((b) => b.name)), handIn].filter(Boolean).join('\n\n') || null };
+}
+
 async function voucherAccountChange(req, kind, table, id) {
     if (req.body.gl_account_code === undefined) return null;
+    await ledger.ensureLedgerSchemaOnce(req.db);
     const [rows] = await req.db.execute(`SELECT * FROM ${table} WHERE id = ?`, [id]);
     if (!rows.length) return null;
     return ledger.chooseVoucherAccount(kind, { ...rows[0], ...req.body }, req.body.gl_account_code);
@@ -1418,9 +1499,12 @@ router.post('/payment-vouchers', [
         const payee_type = voucherPartyType(req.body.payee_type, PAYEE_TYPES);
         const payment_method = voucherMethod(req.body.payment_method);
         const voucher_number = generateVoucherNumber('CPV');
-        const voucher_date = new Date().toISOString().split('T')[0];
+        const voucher_date = pastOrToday(req.body.voucher_date) || new Date().toISOString().split('T')[0];
 
-        const account = ledger.chooseVoucherAccount('payment', { ...req.body, payee_type, payment_method }, req.body.gl_account_code);
+        await ledger.ensureLedgerSchemaOnce(req.db);
+        const bank = ledger.chooseBankAccount(payment_method, req.body.bank_account_code);
+        if (bank.error) return res.status(400).json({ success: false, message: bank.error });
+        const account = ledger.chooseVoucherAccount('payment', { ...req.body, payment_method }, req.body.gl_account_code);
         if (account.error) return res.status(400).json({ success: false, message: account.error });
 
         const voucherBranch = await documentBranch(req.db, req.user, req.body.branch_id, partyOf(payee_type, payee_id));
@@ -1431,9 +1515,9 @@ router.post('/payment-vouchers', [
 
         const [result] = await req.db.execute(
             `INSERT INTO cash_payment_vouchers 
-             (gl_account_code, voucher_number, voucher_date, payee_name, payee_type, payee_id, amount, purpose, description, payment_method, check_number, bank_details, prepared_by, status, branch_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?)`,
-            [account.code, voucher_number, voucher_date, payee_name, payee_type, payee_id || null, amount, purpose || null, description || null, payment_method, finalChequeNumber, bank_details || null, req.user.id, voucherBranch.branchId]
+             (gl_account_code, bank_account_code, voucher_number, voucher_date, payee_name, payee_type, payee_id, amount, purpose, description, payment_method, check_number, bank_details, prepared_by, status, branch_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?)`,
+            [account.code, bank.code, voucher_number, voucher_date, payee_name, payee_type, payee_id || null, amount, purpose || null, description || null, payment_method, finalChequeNumber, bank_details || null, req.user.id, voucherBranch.branchId]
         );
 
         res.status(201).json({
@@ -1475,7 +1559,7 @@ router.put('/payment-vouchers/:id', [
         if (controlError) {
             return res.status(controlError.status).json({ success: false, message: controlError.message });
         }
-        const { payee_name, payee_id, amount, status, description, check_number, cheque_number } = req.body;
+        const { payee_name, payee_id, amount, status, purpose, description, check_number, cheque_number } = req.body;
         const payee_type = req.body.payee_type ? voucherPartyType(req.body.payee_type, PAYEE_TYPES) : undefined;
         const payment_method = voucherMethod(req.body.payment_method);
 
@@ -1490,10 +1574,9 @@ router.put('/payment-vouchers/:id', [
             }
             existingVoucher = rows[0];
             if (['draft', 'pending'].includes(existingVoucher.status)) {
-                const oldDraft = oldDraftWarning(existingVoucher, req.body.confirm_old === true);
-                if (oldDraft) {
-                    return res.status(409).json({ success: false, needs_confirmation: true, message: oldDraft });
-                }
+                const ask = await approvalQuestions(req, 'payment', existingVoucher);
+                if (ask.error) return res.status(400).json({ success: false, message: ask.error });
+                if (ask.question) return res.status(409).json({ success: false, needs_confirmation: true, message: ask.question });
             }
             
             if (targetStatus === 'paid' && String(existingVoucher.status || '').toLowerCase() === 'paid') {
@@ -1504,6 +1587,12 @@ router.put('/payment-vouchers/:id', [
         const updates = [];
         const params = [];
 
+        const bank = await bankAccountChange(req, 'cash_payment_vouchers', id);
+        if (bank?.error) return res.status(400).json({ success: false, message: bank.error });
+        if (bank) {
+            updates.push('bank_account_code = ?');
+            params.push(bank.code);
+        }
         const account = await voucherAccountChange(req, 'payment', 'cash_payment_vouchers', id);
         if (account?.error) return res.status(400).json({ success: false, message: account.error });
         if (account) {
@@ -1537,6 +1626,10 @@ router.put('/payment-vouchers/:id', [
                 params.push(req.user.id);
             }
         }
+        if (purpose !== undefined) {
+            updates.push('purpose = ?');
+            params.push(String(purpose || '').trim().slice(0, 255) || null);
+        }
         if (description) {
             updates.push('description = ?');
             params.push(description);
@@ -1561,79 +1654,91 @@ router.put('/payment-vouchers/:id', [
 
         params.push(id);
 
-        const onlyIf = ifStatusIs(existingVoucher);
-        const [voucherUpdate] = await req.db.execute(
-            `UPDATE cash_payment_vouchers SET ${updates.join(', ')} WHERE id = ?${onlyIf.sql}`,
-            [...params, ...onlyIf.params]
-        );
-        if (!voucherUpdate.affectedRows) {
-            return res.status(409).json({ success: false, message: CHANGED_MESSAGE });
-        }
-
-        // Create CPV financial posting only once when voucher transitions into approved/paid.
-        const previousStatus = String(existingVoucher?.status || '').toLowerCase();
-        const movedIntoPostedState =
-            postingStatuses.has(targetStatus) && !postingStatuses.has(previousStatus);
-
-        if (movedIntoPostedState && existingVoucher) {
-            const voucherAmount = amount || existingVoucher.amount;
-            const voucherPayee = payee_name || existingVoucher.payee_name;
-            const voucherDescription = description || existingVoucher.description || existingVoucher.purpose || 'Payment via voucher';
-            const voucherRef = existingVoucher.voucher_number;
-
-            // Prevent duplicate posting when status is toggled or retried.
-            const [alreadyPosted] = await req.db.execute(
-                `SELECT id
-                 FROM financial_transactions
-                 WHERE reference_type = 'payment_voucher' AND reference_id = ?
-                 LIMIT 1`,
-                [voucherRef]
+        // All or nothing: a voucher must not read "approved" unless its postings went with it, or a
+        // later void would not find them.
+        const conn = await req.db.getConnection();
+        try {
+            await conn.beginTransaction();
+            const onlyIf = ifStatusIs(existingVoucher);
+            const [voucherUpdate] = await conn.execute(
+                `UPDATE cash_payment_vouchers SET ${updates.join(', ')} WHERE id = ?${onlyIf.sql}`,
+                [...params, ...onlyIf.params]
             );
+            if (!voucherUpdate.affectedRows) {
+                throw Object.assign(new Error(CHANGED_MESSAGE), { statusCode: 409 });
+            }
 
-            if (!alreadyPosted.length) {
-                await recordFinancialTransaction(req.db, {
-                    transaction_type: 'expense',
-                    category: 'payment',
-                    description: `CPV ${voucherRef} | Payment to ${voucherPayee}: ${voucherDescription}`,
-                    amount: voucherAmount,
-                    payment_method: payment_method || existingVoucher.payment_method,
-                    branch_id: req.docBranch,
-                    related_entity_type: existingVoucher.payee_type,
-                    related_entity_id: existingVoucher.payee_id,
-                    reference_type: 'payment_voucher',
-                    reference_id: voucherRef,
-                    created_by: req.user.id
-                });
+            // Create CPV financial posting only once when voucher transitions into approved/paid.
+            const previousStatus = String(existingVoucher?.status || '').toLowerCase();
+            const movedIntoPostedState =
+                postingStatuses.has(targetStatus) && !postingStatuses.has(previousStatus);
 
-                // A rider's wallet is the cash they hold for the office, so paying a
-                // rider is an expense only (posted by the voucher journal).
-                const payeeType = payee_type || existingVoucher.payee_type;
-                const payeeId = payee_id !== undefined ? payee_id : existingVoucher.payee_id;
+            if (movedIntoPostedState && existingVoucher) {
+                const voucherAmount = amount || existingVoucher.amount;
+                const voucherPayee = payee_name || existingVoucher.payee_name;
+                const voucherDescription = description || existingVoucher.description || existingVoucher.purpose || 'Payment via voucher';
+                const voucherRef = existingVoucher.voucher_number;
 
-                if (payeeType === 'store' && payeeId) {
-                    // Debit store wallet (reduce company liability)
-                    await recordStoreWalletTransaction(
-                        req.db,
-                        payeeId,
-                        'debit',
-                        voucherAmount,
-                        `Payment via CPV ${voucherRef}`,
-                        existingVoucher.id,
-                        'payment_voucher'
-                    );
-                } else if (payeeType === 'employee' && payeeId) {
-                    // Debit employee wallet (reduce company liability)
-                    await recordUserWalletTransaction(
-                        req.db,
-                        payeeId,
-                        'debit',
-                        voucherAmount,
-                        `Payment via CPV ${voucherRef}`,
-                        existingVoucher.id,
-                        'payment_voucher'
-                    );
+                // Prevent duplicate posting when status is toggled or retried.
+                const [alreadyPosted] = await conn.execute(
+                    `SELECT id
+                     FROM financial_transactions
+                     WHERE reference_type = 'payment_voucher' AND reference_id = ? AND COALESCE(status, '') <> 'reversed'
+                     LIMIT 1`,
+                    [voucherRef]
+                );
+
+                if (!alreadyPosted.length) {
+                    await recordFinancialTransaction(conn, {
+                        transaction_type: 'expense',
+                        category: 'payment',
+                        description: `CPV ${voucherRef} | Payment to ${voucherPayee}: ${voucherDescription}`,
+                        amount: voucherAmount,
+                        payment_method: payment_method || existingVoucher.payment_method,
+                        branch_id: req.docBranch,
+                        related_entity_type: existingVoucher.payee_type,
+                        related_entity_id: existingVoucher.payee_id,
+                        reference_type: 'payment_voucher',
+                        reference_id: voucherRef,
+                        created_by: req.user.id
+                    });
+
+                    // A rider's wallet is the cash they hold for the office, so paying a
+                    // rider is an expense only (posted by the voucher journal).
+                    const payeeType = payee_type || existingVoucher.payee_type;
+                    const payeeId = payee_id !== undefined ? payee_id : existingVoucher.payee_id;
+
+                    if (payeeType === 'store' && payeeId) {
+                        // Debit store wallet (reduce company liability)
+                        await recordStoreWalletTransaction(
+                            conn,
+                            payeeId,
+                            'debit',
+                            voucherAmount,
+                            `Payment via CPV ${voucherRef}`,
+                            existingVoucher.id,
+                            'payment_voucher'
+                        );
+                    } else if (payeeType === 'employee' && payeeId) {
+                        // Debit employee wallet (reduce company liability)
+                        await recordUserWalletTransaction(
+                            conn,
+                            payeeId,
+                            'debit',
+                            voucherAmount,
+                            `Payment via CPV ${voucherRef}`,
+                            existingVoucher.id,
+                            'payment_voucher'
+                        );
+                    }
                 }
             }
+            await conn.commit();
+        } catch (postingError) {
+            await conn.rollback();
+            throw postingError;
+        } finally {
+            conn.release();
         }
 
         res.json({
@@ -1641,6 +1746,7 @@ router.put('/payment-vouchers/:id', [
             message: 'Payment voucher updated successfully'
         });
     } catch (error) {
+        if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
         console.error('Error updating payment voucher:', error);
         res.status(500).json({
             success: false,
@@ -1693,6 +1799,7 @@ router.get('/receipt-vouchers', async (req, res) => {
             params
         );
 
+        await corrections.attach(req.db, 'receipt_voucher', vouchers);
         res.json({
             success: true,
             vouchers,
@@ -1737,7 +1844,10 @@ router.post('/receipt-vouchers', [
         const voucher_number = generateVoucherNumber('CRV');
         const voucher_date = pastOrToday(req.body.voucher_date) || new Date().toISOString().split('T')[0];
 
-        const account = ledger.chooseVoucherAccount('receipt', { ...req.body, payer_type, payment_method }, req.body.gl_account_code);
+        await ledger.ensureLedgerSchemaOnce(req.db);
+        const bank = ledger.chooseBankAccount(payment_method, req.body.bank_account_code);
+        if (bank.error) return res.status(400).json({ success: false, message: bank.error });
+        const account = ledger.chooseVoucherAccount('receipt', { ...req.body, payment_method }, req.body.gl_account_code);
         if (account.error) return res.status(400).json({ success: false, message: account.error });
 
         const voucherBranch = await documentBranch(req.db, req.user, req.body.branch_id, partyOf(payer_type, payer_id));
@@ -1748,11 +1858,12 @@ router.post('/receipt-vouchers', [
         try {
             const insertSqlCheque = `
                 INSERT INTO cash_receipt_vouchers 
-                (gl_account_code, voucher_number, voucher_date, payer_name, payer_type, payer_id, amount, description, details, payment_method, cheque_number, bank_details, prepared_by, status, branch_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?)
+                (gl_account_code, bank_account_code, voucher_number, voucher_date, payer_name, payer_type, payer_id, amount, description, details, payment_method, cheque_number, bank_details, prepared_by, status, branch_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?)
             `;
             const insertParamsCheque = [
                 account.code,
+                bank.code,
                 voucher_number,
                 voucher_date,
                 payer_name,
@@ -1773,11 +1884,12 @@ router.post('/receipt-vouchers', [
             if (msg.includes('unknown column') && msg.includes('cheque_number')) {
                 const insertSqlCheck = `
                     INSERT INTO cash_receipt_vouchers 
-                    (gl_account_code, voucher_number, voucher_date, payer_name, payer_type, payer_id, amount, description, details, payment_method, check_number, bank_details, prepared_by, status, branch_id)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?)
+                    (gl_account_code, bank_account_code, voucher_number, voucher_date, payer_name, payer_type, payer_id, amount, description, details, payment_method, check_number, bank_details, prepared_by, status, branch_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?)
                 `;
                 const insertParamsCheck = [
                     account.code,
+                    bank.code,
                     voucher_number,
                     voucher_date,
                     payer_name,
@@ -1854,15 +1966,20 @@ router.put('/receipt-vouchers/:id', [
             if (existingVoucher.status === 'received') {
                 return res.status(400).json({ success: false, message: 'Voucher is already marked as received' });
             }
-            const oldDraft = oldDraftWarning(existingVoucher, req.body.confirm_old === true);
-            if (oldDraft) {
-                return res.status(409).json({ success: false, needs_confirmation: true, message: oldDraft });
-            }
+            const ask = await approvalQuestions(req, 'receipt', existingVoucher);
+            if (ask.error) return res.status(400).json({ success: false, message: ask.error });
+            if (ask.question) return res.status(409).json({ success: false, needs_confirmation: true, message: ask.question });
         }
 
         const updates = [];
         const params = [];
 
+        const bank = await bankAccountChange(req, 'cash_receipt_vouchers', id);
+        if (bank?.error) return res.status(400).json({ success: false, message: bank.error });
+        if (bank) {
+            updates.push('bank_account_code = ?');
+            params.push(bank.code);
+        }
         const account = await voucherAccountChange(req, 'receipt', 'cash_receipt_vouchers', id);
         if (account?.error) return res.status(400).json({ success: false, message: account.error });
         if (account) {
@@ -3418,6 +3535,7 @@ router.get('/expenses', async (req, res) => {
             params
         );
 
+        await corrections.attach(req.db, 'expense', expenses);
         res.json({
             success: true,
             expenses,
@@ -3810,7 +3928,7 @@ router.post('/reports/generate', [
 
         // Base financial summary (always useful)
         const [transactions] = await req.db.execute(
-            `SELECT transaction_type, SUM(amount) as total FROM financial_transactions ft WHERE 1=1 ${dateFilterFT} GROUP BY transaction_type`,
+            `SELECT transaction_type, SUM(amount) as total FROM financial_transactions ft WHERE COALESCE(ft.status, '') <> 'reversed' ${dateFilterFT} GROUP BY transaction_type`,
             dateParams
         );
 
@@ -6136,7 +6254,7 @@ router.post('/reports/generate', [
                  LEFT JOIN riders r ON ft.related_entity_type = 'rider' AND ft.related_entity_id = r.id
                  LEFT JOIN stores s ON ft.related_entity_type = 'store' AND ft.related_entity_id = s.id
                  LEFT JOIN users u ON (ft.related_entity_type = 'employee' OR ft.related_entity_type = 'user') AND ft.related_entity_id = u.id
-                 WHERE ft.transaction_type = 'expense'
+                 WHERE ft.transaction_type = 'expense' AND COALESCE(ft.status, '') <> 'reversed'
                    ${dateFilter}
                  ORDER BY ft.created_at DESC, ft.id DESC`,
                 params
@@ -6182,7 +6300,7 @@ router.post('/reports/generate', [
                 LEFT JOIN riders r ON ft.related_entity_type = 'rider' AND ft.related_entity_id = r.id
                 LEFT JOIN stores s ON ft.related_entity_type = 'store' AND ft.related_entity_id = s.id
                 LEFT JOIN users u ON (ft.related_entity_type = 'employee' OR ft.related_entity_type = 'user') AND ft.related_entity_id = u.id
-                WHERE 1=1 ${dateFilter}
+                WHERE COALESCE(ft.status, '') <> 'reversed' ${dateFilter}
                 ORDER BY ft.created_at DESC
             `, params);
 
@@ -6985,7 +7103,7 @@ router.post('/reports/generate', [
                  LEFT JOIN riders r ON ft.related_entity_type = 'rider' AND ft.related_entity_id = r.id
                  LEFT JOIN stores s ON ft.related_entity_type = 'store' AND ft.related_entity_id = s.id
                  LEFT JOIN users u ON (ft.related_entity_type = 'employee' OR ft.related_entity_type = 'user') AND ft.related_entity_id = u.id
-                 WHERE 1=1 ${dateFilter}
+                 WHERE COALESCE(ft.status, '') <> 'reversed' ${dateFilter}
                  ORDER BY ft.created_at DESC`,
                 params
             );
@@ -7429,6 +7547,7 @@ router.get('/journal-vouchers', async (req, res) => {
             `SELECT j.*, u.first_name as prepared_by_name FROM journal_vouchers j
              LEFT JOIN users u ON j.prepared_by = u.id ORDER BY j.voucher_date DESC`
         );
+        await corrections.attach(req.db, 'journal_voucher', vouchers);
         res.json({ success: true, vouchers });
     } catch (error) {
         res.status(500).json({ success: false, error: error.message });
@@ -8900,14 +9019,24 @@ function storePaymentsIssuesOut(account, issues) {
 }
 
 // Reports Centre: the list of reports, then one report at a time
-const REPORT_GROUP_RIGHTS = {
-    Riders: 'report_centre_riders',
-    Stores: 'report_centre_stores',
-    Accounts: 'report_centre_accounts',
-    Control: 'report_centre_control',
-    Sales: 'report_centre_sales',
+// Each report has its own right (utils/rightsCatalog.js).
+const canOpenReport = (req, key) => req.user.user_type === 'admin' || staffHasRight(req.db, req.user.id, centreRight(key));
+
+// The buttons on the Day Book, each shown only to someone who may save that document.
+const DAY_BOOK_ACTION_RIGHTS = {
+    expense: 'menu_financial_expenses', income: 'menu_financial_crv', cpv: 'menu_financial_cpv', crv: 'menu_financial_crv',
+    bpv: 'menu_financial_bpv', brv: 'menu_financial_brv', jnv: 'menu_financial_jnv',
 };
-const canOpenReportGroup = (req, group) => req.user.user_type === 'admin' || staffHasRight(req.db, req.user.id, REPORT_GROUP_RIGHTS[group]);
+async function allowedDayBookActions(req, actions) {
+    if (req.user.user_type === 'admin') return actions;
+    const allowed = [];
+    for (const action of actions) {
+        if (DAY_BOOK_ACTION_RIGHTS[action] && await staffHasRight(req.db, req.user.id, DAY_BOOK_ACTION_RIGHTS[action])) allowed.push(action);
+    }
+    return allowed;
+}
+const validReportDate = (value) => (/^\d{4}-\d{2}-\d{2}$/.test(String(value || '')) ? String(value) : null);
+const validReportId = (value) => (Number.isInteger(Number(value)) && Number(value) > 0 ? Number(value) : null);
 
 // Day Book opening balance: the cash in hand on a date. Later days carry their closing forward.
 router.get('/daybook-opening', async (req, res) => {
@@ -8937,27 +9066,42 @@ router.put('/daybook-opening', async (req, res) => {
 router.get('/reports-centre', async (req, res) => {
     const reports = [];
     for (const { key, group, title, filters, noDates } of REPORTS) {
-        if (await canOpenReportGroup(req, group)) reports.push({ key, group, title, filters, noDates: Boolean(noDates) });
+        if (await canOpenReport(req, key)) reports.push({ key, group, title, filters, noDates: Boolean(noDates) });
     }
     res.json({ success: true, reports });
+});
+
+// What is behind one row of the Day Book.
+router.get('/reports-centre/day-book/lines/:line', async (req, res) => {
+    if (!(await canOpenReport(req, 'day-book'))) {
+        return res.status(403).json({ success: false, message: 'You do not have the right to open this report' });
+    }
+    try {
+        const detail = await dayBookService.dayBookLine(req.db, req.params.line,
+            { from: validReportDate(req.query.from), to: validReportDate(req.query.to) }, { riderId: validReportId(req.query.rider_id) });
+        if (!detail) return res.status(404).json({ success: false, message: 'There are no details for this row' });
+        res.json({ success: true, ...detail });
+    } catch (error) {
+        console.error(`Error in day book details ${req.params.line}:`, error);
+        res.status(500).json({ success: false, message: 'Could not load the details' });
+    }
 });
 
 router.get('/reports-centre/:key', async (req, res) => {
     const report = REPORTS.find((r) => r.key === req.params.key);
     if (!report) return res.status(404).json({ success: false, message: 'Report not found' });
-    if (!(await canOpenReportGroup(req, report.group))) {
+    if (!(await canOpenReport(req, report.key))) {
         return res.status(403).json({ success: false, message: 'You do not have the right to open this report' });
     }
-    const validDate = (value) => (/^\d{4}-\d{2}-\d{2}$/.test(String(value || '')) ? String(value) : null);
-    const validId = (value) => (Number.isInteger(Number(value)) && Number(value) > 0 ? Number(value) : null);
     try {
         await ledger.syncLedgerIfStale(req.db);
         const data = await report.run(req.db, {
-            from: validDate(req.query.from),
-            to: validDate(req.query.to),
-            riderId: validId(req.query.rider_id),
-            storeId: validId(req.query.store_id)
+            from: validReportDate(req.query.from),
+            to: validReportDate(req.query.to),
+            riderId: validReportId(req.query.rider_id),
+            storeId: validReportId(req.query.store_id)
         });
+        if (data.actions) data.actions = await allowedDayBookActions(req, data.actions);
         res.json({ success: true, ...data });
     } catch (error) {
         console.error(`Error in report ${report.key}:`, error);

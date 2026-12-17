@@ -40,6 +40,7 @@ function closeModal(modalId) {
 function closeSavedModal(modalId) {
     formChangedState[modalId] = false;
     closeModal(modalId);
+    document.dispatchEvent(new CustomEvent('financial-document-saved', { detail: { modalId } }));
 }
 
 // The cheque number box only shows for cheques.
@@ -101,6 +102,7 @@ function displayJournalVouchers(vouchers) {
 
     vouchers.forEach(v => {
         const row = document.createElement('tr');
+        row.className = window.voucherCorrections.rowClass(v);
         const date = new Date(v.voucher_date).toLocaleDateString();
         row.innerHTML = `
             <td>${v.voucher_number}</td>
@@ -108,12 +110,13 @@ function displayJournalVouchers(vouchers) {
             <td>${escapeHtml(v.description || '-')}</td>
             <td>${v.reference_number || '-'}</td>
             <td>Rs  ${parseFloat(v.total_amount).toFixed(2)}</td>
-            <td><span class="status-${v.status}">${v.status}</span></td>
-            <td>${v.prepared_by_name || '-'}</td>
+            <td>${window.voucherCorrections.statusHtml(v)}</td>
+            <td>${escapeHtml(v.prepared_by_name || '-')}</td>
             <td>
                 <button class="btn-small btn-info" onclick="viewJournalVoucher(${v.id})">View</button>
                 ${v.status === 'draft' ? `<button class="btn-small btn-primary" onclick="postJournalVoucher(${v.id})">Post</button>` : ''}
                 ${v.status === 'draft' ? `<button class="btn-small btn-danger" onclick="cancelJournalVoucher(${v.id})">Cancel</button>` : ''}
+                ${v.status === 'draft' ? '' : window.voucherCorrections.buttonsHtml('journal_voucher', v)}
             </td>
         `;
         tbody.appendChild(row);
@@ -132,7 +135,7 @@ function createJournalVoucher() {
     document.getElementById('jnvDebitTotal').textContent = '0.00';
     document.getElementById('jnvCreditTotal').textContent = '0.00';
     document.getElementById('jnvDebitTotal').parentElement.style.color = 'inherit';
-    document.getElementById('jnvDate').valueAsDate = new Date();
+    document.getElementById('jnvDate').value = localDateYmd();
     
     // Add two initial rows
     addJnvEntryRow();
@@ -358,25 +361,28 @@ async function viewJournalVoucher(id) {
     }
 }
 
-// The Ledger Account box of each form (js/financial_helpers.js).
+// The Ledger Account and Bank Account boxes of each form (js/financial_helpers.js).
 const ledgerFields = {};
+const bankFields = {};
 
 function initializeLedgerFields() {
     const text = (id) => document.getElementById(id)?.value || '';
     ledgerFields.payment = createLedgerAccountField({
-        selectId: 'paymentGlAccount', hintId: 'paymentGlHint', kind: 'payment',
+        selectId: 'paymentGlAccount', kind: 'payment',
         watch: ['payeeType', 'payeeSelect', 'payeeName', 'paymentPurpose'],
         read: () => (text('payeeType') ? {
             payee_type: text('payeeType'), payee_id: text('payeeId'), payee_name: text('payeeName'), purpose: text('paymentPurpose')
         } : null)
     });
     ledgerFields.receipt = createLedgerAccountField({
-        selectId: 'receiptGlAccount', hintId: 'receiptGlHint', kind: 'receipt',
+        selectId: 'receiptGlAccount', kind: 'receipt',
         watch: ['payerType', 'payerSelect', 'payerName'],
         read: () => (text('payerType') ? { payer_type: text('payerType'), payer_id: text('payerId') } : null)
     });
+    bankFields.payment = createBankAccountField({ selectId: 'paymentBankAccount', groupId: 'paymentBankGroup', methodId: 'paymentMethodPV' });
+    bankFields.receipt = createBankAccountField({ selectId: 'receiptBankAccount', groupId: 'receiptBankGroup', methodId: 'paymentMethodRV' });
     ledgerFields.expense = createLedgerAccountField({
-        selectId: 'expenseGlAccount', hintId: 'expenseGlHint', kind: 'expense',
+        selectId: 'expenseGlAccount', kind: 'expense',
         watch: ['expenseCategory', 'expenseDescription'],
         read: () => ({ category: text('expenseCategory'), description: text('expenseDescription') })
     });
@@ -933,6 +939,7 @@ async function loadPaymentVouchers() {
     try {
         const status = document.getElementById('paymentVoucherStatusFilter')?.value || '';
         const params = new URLSearchParams();
+        params.append('limit', '500'); // the server sends 20 unless asked
         if (status) params.append('status', status);
         params.append('payment_method', 'cash');
 
@@ -955,6 +962,7 @@ async function loadBankPaymentVouchers() {
     try {
         const status = document.getElementById('bankPaymentVoucherStatusFilter')?.value || '';
         const params = new URLSearchParams();
+        params.append('limit', '500'); // the server sends 20 unless asked
         if (status) params.append('status', status);
         params.append('payment_method', 'bank');
 
@@ -973,6 +981,14 @@ async function loadBankPaymentVouchers() {
     }
 }
 
+// Edit and Approve only while there is something to edit or approve.
+function paymentVoucherActions(v) {
+    const open = ['draft', 'pending'].includes(v.status);
+    return `${open ? `<button class="btn-small btn-info" onclick="editPaymentVoucher(${v.id})">Edit</button>
+                <button class="btn-small btn-primary" onclick="approvePaymentVoucher(${v.id})">Approve</button>` : ''}
+                ${window.voucherCorrections.buttonsHtml('payment_voucher', v)}`;
+}
+
 function displayBankPaymentVouchers(vouchers) {
     const tbody = document.getElementById('bankPaymentVouchersTableBody');
     if (!tbody) return;
@@ -980,6 +996,7 @@ function displayBankPaymentVouchers(vouchers) {
 
     vouchers.forEach(v => {
         const row = document.createElement('tr');
+        row.className = window.voucherCorrections.rowClass(v);
         const date = new Date(v.voucher_date).toLocaleDateString();
         row.innerHTML = `
             <td>${v.voucher_number}</td>
@@ -987,11 +1004,10 @@ function displayBankPaymentVouchers(vouchers) {
             <td>${escapeHtml(v.payee_name)}</td>
             <td>${v.payee_type}</td>
             <td>Rs  ${parseFloat(v.amount).toFixed(2)}</td>
-            <td>${v.purpose || '-'}</td>
-            <td><span class="status-${v.status}">${v.status}</span></td>
+            <td>${escapeHtml(v.purpose || '-')}</td>
+            <td>${window.voucherCorrections.statusHtml(v)}</td>
             <td>
-                <button class="btn-small btn-info" onclick="editPaymentVoucher(${v.id})">Edit</button>
-                <button class="btn-small btn-primary" onclick="approvePaymentVoucher(${v.id})">Approve</button>
+                ${paymentVoucherActions(v)}
             </td>
         `;
         tbody.appendChild(row);
@@ -1008,6 +1024,7 @@ function displayPaymentVouchers(vouchers) {
 
     vouchers.forEach(v => {
         const row = document.createElement('tr');
+        row.className = window.voucherCorrections.rowClass(v);
         const date = new Date(v.voucher_date).toLocaleDateString();
         row.innerHTML = `
             <td>${v.voucher_number}</td>
@@ -1015,11 +1032,10 @@ function displayPaymentVouchers(vouchers) {
             <td>${escapeHtml(v.payee_name)}</td>
             <td>${v.payee_type}</td>
             <td>Rs  ${parseFloat(v.amount).toFixed(2)}</td>
-            <td>${v.purpose || '-'}</td>
-            <td><span class="status-${v.status}">${v.status}</span></td>
+            <td>${escapeHtml(v.purpose || '-')}</td>
+            <td>${window.voucherCorrections.statusHtml(v)}</td>
             <td>
-                <button class="btn-small btn-info" onclick="editPaymentVoucher(${v.id})">Edit</button>
-                <button class="btn-small btn-primary" onclick="approvePaymentVoucher(${v.id})">Approve</button>
+                ${paymentVoucherActions(v)}
             </td>
         `;
         tbody.appendChild(row);
@@ -1034,6 +1050,7 @@ async function loadReceiptVouchers() {
     try {
         const status = document.getElementById('receiptVoucherStatusFilter')?.value || '';
         const params = new URLSearchParams();
+        params.append('limit', '500'); // the server sends 20 unless asked
         if (status) params.append('status', status);
         params.append('payment_method', 'cash');
 
@@ -1056,6 +1073,7 @@ async function loadBankReceiptVouchers() {
     try {
         const status = document.getElementById('bankReceiptVoucherStatusFilter')?.value || '';
         const params = new URLSearchParams();
+        params.append('limit', '500'); // the server sends 20 unless asked
         if (status) params.append('status', status);
         params.append('payment_method', 'bank');
 
@@ -1081,6 +1099,7 @@ function displayBankReceiptVouchers(vouchers) {
 
     vouchers.forEach(v => {
         const row = document.createElement('tr');
+        row.className = window.voucherCorrections.rowClass(v);
         const date = new Date(v.voucher_date).toLocaleDateString();
         row.innerHTML = `
             <td>${v.voucher_number}</td>
@@ -1089,7 +1108,7 @@ function displayBankReceiptVouchers(vouchers) {
             <td>${v.payer_type}</td>
             <td>Rs  ${parseFloat(v.amount).toFixed(2)}</td>
             <td>${escapeHtml(v.description || '-')}</td>
-            <td><span class="status-${v.status}">${v.status}</span></td>
+            <td>${window.voucherCorrections.statusHtml(v)}</td>
             <td>
                 ${receiptVoucherActions(v, 'editReceiptVoucher')}
             </td>
@@ -1104,10 +1123,12 @@ function displayBankReceiptVouchers(vouchers) {
 
 // Received and cancelled vouchers are final: nothing left to edit or approve.
 function receiptVoucherActions(v, editFn) {
-    if (v.status === 'received' || v.status === 'cancelled') return '';
+    const corrections = window.voucherCorrections.buttonsHtml('receipt_voucher', v);
+    if (v.status === 'received' || v.status === 'cancelled') return corrections;
     return `
                 <button class="btn-small btn-info" onclick="${editFn}(${v.id})">Edit</button>
-                <button class="btn-small btn-primary" onclick="approveReceiptVoucher(${v.id})">Approve</button>`;
+                <button class="btn-small btn-primary" onclick="approveReceiptVoucher(${v.id})">Approve</button>
+                ${corrections}`;
 }
 
 function displayReceiptVouchers(vouchers) {
@@ -1116,6 +1137,7 @@ function displayReceiptVouchers(vouchers) {
 
     vouchers.forEach(v => {
         const row = document.createElement('tr');
+        row.className = window.voucherCorrections.rowClass(v);
         const date = new Date(v.voucher_date).toLocaleDateString();
         row.innerHTML = `
             <td>${v.voucher_number}</td>
@@ -1124,7 +1146,7 @@ function displayReceiptVouchers(vouchers) {
             <td>${v.payer_type}</td>
             <td>Rs  ${parseFloat(v.amount).toFixed(2)}</td>
             <td>${escapeHtml(v.description || '-')}</td>
-            <td><span class="status-${v.status}">${v.status}</span></td>
+            <td>${window.voucherCorrections.statusHtml(v)}</td>
             <td>
                 ${receiptVoucherActions(v, 'editReceiptVoucher')}
             </td>
@@ -1290,14 +1312,16 @@ function displayExpenses(expenses) {
 
     expenses.forEach(e => {
         const row = document.createElement('tr');
+        row.className = window.voucherCorrections.rowClass(e);
         const date = new Date(e.expense_date).toLocaleDateString();
-        let actionButtons = `<button class="btn-small btn-info" onclick="editExpense(${e.id})">Edit</button>`;
+        let actionButtons = e.status === 'pending' ? `<button class="btn-small btn-info" onclick="editExpense(${e.id})">Edit</button>` : '';
         
         if (e.status === 'pending') {
             actionButtons += ` <button class="btn-small btn-primary" onclick="approveExpense(${e.id})">Approve</button>`;
         } else if (e.status === 'approved') {
             actionButtons += ` <button class="btn-small btn-success" onclick="payExpense(${e.id})">Pay</button>`;
         }
+        actionButtons += ` ${window.voucherCorrections.buttonsHtml('expense', e)}`;
 
         row.innerHTML = `
             <td>${e.expense_number}</td>
@@ -1306,7 +1330,7 @@ function displayExpenses(expenses) {
             <td>${escapeHtml(e.description || '-')}</td>
             <td>Rs  ${parseFloat(e.amount).toFixed(2)}</td>
             <td>${escapeHtml(e.vendor_name || '-')}</td>
-            <td><span class="status-${e.status}">${e.status}</span></td>
+            <td>${window.voucherCorrections.statusHtml(e)}</td>
             <td>${actionButtons}</td>
         `;
         tbody.appendChild(row);
@@ -1862,6 +1886,7 @@ function createPaymentVoucher() {
     document.querySelector('#paymentVoucherModal button[type="submit"]').textContent = 'Create Voucher';
     
     ledgerFields.payment?.reset();
+    bankFields.payment?.show('');
     formChangedState['paymentVoucherModal'] = false;
     openModal('paymentVoucherModal');
 }
@@ -1882,6 +1907,7 @@ function createBankPaymentVoucher() {
     document.querySelector('#paymentVoucherModal button[type="submit"]').textContent = 'Create Voucher';
     
     ledgerFields.payment?.reset();
+    bankFields.payment?.show('');
     formChangedState['paymentVoucherModal'] = false;
     openModal('paymentVoucherModal');
 }
@@ -1906,6 +1932,7 @@ async function submitPaymentVoucher() {
         payment_method: paymentMethod,
         check_number: (paymentMethod === 'cheque') ? chequeNumber : null,
         bank_details: null,
+        bank_account_code: bankFields.payment?.value() ?? '',
         gl_account_code: ledgerFields.payment?.value() ?? ''
     };
 
@@ -1969,18 +1996,13 @@ async function editPaymentVoucher(id) {
     await updateVoucherTypeUI(voucher.payee_type, nameInput, select, hidden, addBtn);
     
     if (['store', 'rider', 'employee', 'expense'].includes(voucher.payee_type)) {
-        if (voucher.payee_type === 'expense') {
-             select.value = voucher.payee_name;
-             hidden.value = ''; 
-        } else {
-             select.value = voucher.payee_id;
-             hidden.value = voucher.payee_id;
-        }
+        chooseVoucherParty(select, hidden, voucher.payee_id, voucher.payee_name);
         nameInput.value = voucher.payee_name;
     } else {
         nameInput.value = voucher.payee_name;
     }
     await ledgerFields.payment?.show(voucher.gl_account_code);
+    await bankFields.payment?.show(voucher.bank_account_code || '1010');
 
     document.querySelector('#paymentVoucherModal h2').textContent = voucher.payment_method === 'cash' ? 'Edit Cash Payment Voucher' : 'Edit Bank Payment Voucher';
     document.querySelector('#paymentVoucherModal button[type="submit"]').textContent = 'Update Voucher';
@@ -2005,6 +2027,7 @@ function createReceiptVoucher() {
     document.querySelector('#receiptVoucherModal button[type="submit"]').textContent = 'Create Voucher';
     
     ledgerFields.receipt?.reset();
+    bankFields.receipt?.show('');
     formChangedState['receiptVoucherModal'] = false;
     openModal('receiptVoucherModal');
 }
@@ -2025,6 +2048,7 @@ function createBankReceiptVoucher() {
     document.querySelector('#receiptVoucherModal button[type="submit"]').textContent = 'Create Voucher';
     
     ledgerFields.receipt?.reset();
+    bankFields.receipt?.show('');
     formChangedState['receiptVoucherModal'] = false;
     openModal('receiptVoucherModal');
 }
@@ -2048,6 +2072,7 @@ async function submitReceiptVoucher() {
         payment_method: paymentMethod,
     cheque_number: null,
     bank_details: null,
+    bank_account_code: bankFields.receipt?.value() ?? '',
     gl_account_code: ledgerFields.receipt?.value() ?? ''
     };
 
@@ -2100,18 +2125,13 @@ async function editReceiptVoucher(id) {
     await updateVoucherTypeUI(voucher.payer_type, nameInput, select, hidden, addBtn);
     
     if (['store', 'rider', 'employee', 'expense'].includes(voucher.payer_type)) {
-        if (voucher.payer_type === 'expense') {
-             select.value = voucher.payer_name;
-             hidden.value = ''; 
-        } else {
-             select.value = voucher.payer_id;
-             hidden.value = voucher.payer_id;
-        }
+        chooseVoucherParty(select, hidden, voucher.payer_id, voucher.payer_name);
         nameInput.value = voucher.payer_name;
     } else {
         nameInput.value = voucher.payer_name;
     }
     await ledgerFields.receipt?.show(voucher.gl_account_code);
+    await bankFields.receipt?.show(voucher.bank_account_code || '1010');
 
     document.querySelector('#receiptVoucherModal h2').textContent = 'Edit Receipt Voucher';
     document.querySelector('#receiptVoucherModal button[type="submit"]').textContent = 'Update Voucher';
@@ -5769,6 +5789,7 @@ function initializeDateDefaults() {
         { startId: 'reportStartDate', endId: 'reportEndDate', type: 'month' },
         { startId: 'reportPeriodFrom', endId: 'reportPeriodTo', type: 'month' },
         { startId: 'periodFrom', endId: 'periodTo', type: 'month' },
+        { startId: 'orderDetailFrom', endId: 'orderDetailTo', type: 'day' },
         // Fallbacks if period selector didn't set them (or doesn't exist)
         { startId: 'riderReportStartDate', endId: 'riderReportEndDate', type: 'month' }
     ];
@@ -5777,7 +5798,7 @@ function initializeDateDefaults() {
         if (d.type === 'today') {
             const el = document.getElementById(d.startId);
             if (el && !el.value) {
-                el.value = new Date().toISOString().split('T')[0];
+                el.value = localDateYmd();
             }
         } else {
             const s = document.getElementById(d.startId);
@@ -5803,7 +5824,12 @@ function setupPeriodFilters() {
             const end = document.getElementById('storeReportEndDate');
             if (start) start.value = '';
             if (end) end.value = '';
-        } else if (this.value !== 'custom') {
+        } else if (this.value === 'custom') {
+            const start = document.getElementById('storeReportStartDate');
+            const end = document.getElementById('storeReportEndDate');
+            if (start && !start.value) start.value = localDateYmd();
+            if (end && !end.value) end.value = localDateYmd();
+        } else {
             setDatesForPeriod(this.value, 'storeReportStartDate', 'storeReportEndDate');
         }
     });
@@ -8337,6 +8363,10 @@ async function loadGeneralLedger() {
     const out = document.getElementById('glOutput');
     if (!out) return;
     const type = document.getElementById('glReportType').value;
+    // A trial balance from today would show one day's movement as if it were the balance, so it starts empty.
+    setDefaultDate('glFrom', type === 'trial-balance' ? '' : localDateYmd());
+    setDefaultDate('glTo');
+    document.querySelector('label[for="glFrom"]').textContent = type === 'trial-balance' ? 'From (optional)' : 'From';
     const from = document.getElementById('glFrom').value;
     const to = document.getElementById('glTo').value;
     const qs = new URLSearchParams();

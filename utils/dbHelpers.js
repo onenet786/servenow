@@ -129,7 +129,8 @@ async function recordFinancialTransaction(db, data) {
     if (data.reference_type && data.reference_id) {
       const [existing] = await db.execute(
         `SELECT id FROM financial_transactions
-         WHERE reference_type = ? AND reference_id = ? AND transaction_type = ? AND COALESCE(category, '') = ?`,
+         WHERE reference_type = ? AND reference_id = ? AND transaction_type = ? AND COALESCE(category, '') = ?
+           AND COALESCE(status, '') <> 'reversed'`,
         [data.reference_type, data.reference_id, data.transaction_type, data.category || '']
       );
       if (existing.length > 0) return existing[0].id;

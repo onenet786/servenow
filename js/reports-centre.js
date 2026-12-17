@@ -49,6 +49,10 @@
         el('rcRiderGroup').style.display = report.filters.includes('rider') ? '' : 'none';
         el('rcStoreGroup').style.display = report.filters.includes('store') ? '' : 'none';
         el('rcDates').style.display = report.noDates ? 'none' : 'contents';
+        // Today, except the monthly report, which needs the month so far.
+        const today = localDateYmd();
+        setDefaultDate('rcFrom', report.key === 'monthly-profit-loss' ? `${today.slice(0, 8)}01` : today);
+        setDefaultDate('rcTo', today);
     }
 
     async function loadLists() {
@@ -65,7 +69,7 @@
     }
 
     async function init() {
-        if (state.catalogue.length) return;
+        if (state.catalogue.length) { syncFilters(); return; }
         try {
             const data = await api('reports-centre');
             state.catalogue = data.reports;
@@ -85,7 +89,13 @@
     const hasTotals = (section) => Object.keys(section.totals || {}).length > 0 && section.rows.length > 0;
 
     // Rows may carry _kind (opening, subtotal, closing, memo, negative) for statement styling.
-    const rowClass = (row) => (row._kind ? ` class="rc-row-${esc(row._kind)}"` : '');
+    // _line or _day: the row opens what is behind it.
+    const rowAttributes = (row) => {
+        const opens = row._line || row._day;
+        const classes = [row._kind ? `rc-row-${esc(row._kind)}` : '', opens ? 'rc-row-link' : ''].filter(Boolean).join(' ');
+        const target = row._day ? ` data-rc-day="${esc(row._day)}"` : row._line ? ` data-rc-line="${esc(row._line)}"${row._rider ? ` data-rc-rider="${esc(row._rider)}"` : ''}` : '';
+        return `${classes ? ` class="${classes}"` : ''}${target}${opens ? ' tabindex="0"' : ''}`;
+    };
     const cellClass = (c, row) => {
         const base = `${c.type === 'money' || c.type === 'number' ? 'num' : c.type === 'date' ? 'date' : ''} col-${c.key}`;
         return c.type === 'money' && Number(row[c.key]) < -0.004 ? `${base} neg` : base;
@@ -95,7 +105,7 @@
 
     function tableHtml(data) {
         const head = data.columns.map((c) => `<th class="${c.type === 'money' || c.type === 'number' ? 'num' : ''}">${esc(c.label)}</th>`).join('');
-        const body = data.rows.map((row) => `<tr${rowClass(row)}>${data.columns.map((c) =>
+        const body = data.rows.map((row) => `<tr${rowAttributes(row)}>${data.columns.map((c) =>
             `<td class="${cellClass(c, row)}">${blankZero(data, c, row) ? '' : esc(cellText(c, row))}</td>`).join('')}</tr>`).join('');
         const foot = hasTotals(data) ? `<tfoot><tr>${data.columns.map((c, i) => {
             if (data.totals[c.key] !== undefined) return `<td class="num">${esc(c.type === 'money' ? fmt(data.totals[c.key]) : data.totals[c.key])}</td>`;
@@ -118,15 +128,23 @@
             <div class="rc-kpi"><span>Delivered orders</span><b>${esc(summary.orders)}</b></div>
         </div>`;
     }
+    // The voucher forms of the Financial menu, opened from here.
+    const VOUCHERS = {
+        cpv: { title: 'Cash Payment Voucher', open: () => createPaymentVoucher() },
+        crv: { title: 'Cash Receive Voucher', open: () => createReceiptVoucher() },
+        bpv: { title: 'Bank Payment Voucher', open: () => createBankPaymentVoucher() },
+        brv: { title: 'Bank Receive Voucher', open: () => createBankReceiptVoucher() },
+        jnv: { title: 'Journal Voucher', open: () => createJournalVoucher() }
+    };
     function actionsHtml(data) {
         if (!Array.isArray(data.actions) || !data.actions.length) return '';
         const b = (kind, icon, label) => (data.actions.includes(kind) ? `<button type="button" class="btn btn-secondary" data-rc-action="${kind}"><i class="fas ${icon}"></i> ${label}</button>` : '');
-        return `<div class="rc-actions">${b('opening', 'fa-flag', 'Set opening balance')}${b('expense', 'fa-minus-circle', 'Add expense')}${b('income', 'fa-plus-circle', 'Add income')}</div>`;
+        return `<div class="rc-actions">${b('opening', 'fa-flag', 'Set opening balance')}${b('expense', 'fa-minus-circle', 'Add expense')}${b('income', 'fa-plus-circle', 'Add income')}${['cpv', 'crv', 'bpv', 'brv', 'jnv'].map((kind) =>
+            (data.actions.includes(kind) ? `<button type="button" class="btn btn-primary" data-rc-voucher="${kind}" title="${VOUCHERS[kind].title}"><i class="fas fa-plus"></i> ${kind.toUpperCase()}</button>` : '')).join('')}</div>`;
     }
 
     function render() {
         const { report, data } = state.report;
-        const notes = (list) => (list || []).map((n) => `<p class="rc-note">${esc(n)}</p>`).join('');
         const s = data.summary;
         el('rcResult').innerHTML = `
             <div class="rc-report-head">
@@ -135,10 +153,8 @@
                 ${actionsHtml(data)}
             </div>
             ${summaryHtml(s)}
-            ${notes(data.notes)}
             ${sectionsOf(data).map((section) => `
                 ${section.title ? `<h4 class="rc-section-title">${esc(section.title)}</h4>` : ''}
-                ${notes(section.notes)}
                 ${tableHtml(section)}`).join('')}`;
     }
 
@@ -161,46 +177,8 @@
         }
     }
 
-    // ------------------------------------------------------------ Day Book entry forms
-    const todayYmd = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
-    const FORMS = {
-        opening: {
-            title: 'Set opening balance',
-            hint: 'The cash in hand at the start of this date. Every later day opens with the closing balance of the day before. Only an admin can change it.',
-            fields: (s) => `
-                <label>Date<input type="date" name="date" required max="${todayYmd()}" value="${esc((s && s.opening_date) || (s && s.from) || todayYmd())}"></label>
-                <label>Cash in hand (Rs)<input type="number" name="amount" step="0.01" required value="${esc(s && s.opening_set ? s.opening_amount : '')}"></label>`,
-            send: (v) => api('daybook-opening', 'PUT', { date: v.date, amount: Number(v.amount) })
-        },
-        expense: {
-            title: 'Add expense',
-            hint: 'Saved as an expense waiting for approval (Financial > Expenses). The Day Book counts it straight away and marks it "not approved yet".',
-            fields: (s) => `
-                <label>Date<input type="date" name="date" required max="${todayYmd()}" value="${esc((s && s.to) || todayYmd())}"></label>
-                <label>Category<select name="category" required>
-                    <option value="rent">Office rent</option><option value="utilities">Utilities</option><option value="maintenance">Maintenance</option>
-                    <option value="office">Office</option><option value="travel">Travel</option><option value="marketing">Marketing</option><option value="other">Other</option></select></label>
-                <label>Amount (Rs)<input type="number" name="amount" step="0.01" min="0.01" required></label>
-                <label>Paid to<input type="text" name="vendor" maxlength="100"></label>
-                <label>Details<input type="text" name="description" maxlength="250"></label>
-                <label>Paid by<select name="method"><option value="cash">Cash</option><option value="bank_transfer">Bank transfer</option><option value="card">Card</option></select></label>`,
-            send: (v) => api('expenses', 'POST', { expense_date: v.date, category: v.category, amount: Number(v.amount), vendor_name: v.vendor, description: v.description, payment_method: v.method })
-        },
-        income: {
-            title: 'Add income',
-            hint: 'Saved as a cash receipt voucher waiting for approval (Financial > Receipt Vouchers). Do not use this for rider hand-ins or money from stores.',
-            fields: (s) => `
-                <label>Date<input type="date" name="date" required max="${todayYmd()}" value="${esc((s && s.to) || todayYmd())}"></label>
-                <label>Received from<input type="text" name="payer" maxlength="100" required></label>
-                <label>Amount (Rs)<input type="number" name="amount" step="0.01" min="0.01" required></label>
-                <label>Details<input type="text" name="description" maxlength="250"></label>`,
-            send: (v) => api('receipt-vouchers', 'POST', { voucher_date: v.date, payer_name: v.payer, payer_type: 'other', amount: Number(v.amount), description: v.description, payment_method: 'cash' })
-        }
-    };
-
-    function openForm(kind) {
-        const form = FORMS[kind];
-        if (!form) return;
+    // ------------------------------------------------------------ Day Book: what is behind a row
+    function modalBox() {
         let box = el('rcModal');
         if (!box) {
             box = document.createElement('div');
@@ -208,17 +186,203 @@
             box.className = 'rc-modal';
             document.body.appendChild(box);
         }
+        return box;
+    }
+
+    let detailTurn = 0;
+    async function openDetails(line, riderId) {
         const summary = state.report && state.report.data.summary;
-        box.innerHTML = `<form class="rc-modal-card" novalidate>
-            <h3>${esc(form.title)}</h3><p class="rc-note">${esc(form.hint)}</p>
+        if (!summary) return;
+        const mine = ++detailTurn;
+        const box = modalBox();
+        const period = summary.from === summary.to ? dateText(summary.to) : `${dateText(summary.from)} to ${dateText(summary.to)}`;
+        const show = (title, body) => {
+            box.innerHTML = `<div class="rc-modal-card rc-modal-wide" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+                <div class="rc-modal-head"><div><h3>${esc(title)}</h3><p class="rc-period">${esc(period)}</p></div>
+                <button type="button" class="btn btn-secondary" data-rc-close>Close</button></div>${body}</div>`;
+        };
+        show('Loading...', '');
+        box.hidden = false;
+        try {
+            const params = new URLSearchParams({ from: summary.from, to: summary.to, ...(riderId ? { rider_id: riderId } : {}) });
+            const data = await api(`reports-centre/day-book/lines/${encodeURIComponent(line)}?${params}`);
+            if (mine !== detailTurn) return;
+            show(data.title, tableHtml(data));
+        } catch (error) {
+            if (mine === detailTurn) show('Details', `<p class="rc-note">${esc(error.message)}</p>`);
+        }
+        const close = box.querySelector('[data-rc-close]');
+        if (close) close.focus();
+    }
+
+    // A day in the list opens that day's own Day Book.
+    async function openDay(ymd) {
+        el('rcFrom').value = ymd;
+        el('rcTo').value = ymd;
+        if (el('rcModal')) el('rcModal').hidden = true;
+        await load();
+        el('rcResult').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    function openRow(row) {
+        if (row.dataset.rcDay) openDay(row.dataset.rcDay);
+        else openDetails(row.dataset.rcLine, row.dataset.rcRider);
+    }
+
+    // ------------------------------------------------------------ Day Book entry forms
+    const todayYmd = () => localDateYmd();
+    // The last day of the report, but never later than today.
+    const entryDate = (s) => (s && s.to && s.to < todayYmd() ? s.to : todayYmd());
+    const can = (action) => Boolean(state.report && (state.report.data.actions || []).includes(action));
+    const LISTED = ['store', 'rider', 'employee', 'customer', 'bank'];
+    const PARTIES = [['rider', 'Rider'], ['store', 'Store'], ['employee', 'Employee'], ['customer', 'Customer'], ['bank', 'Bank'], ['vendor', 'Vendor'], ['other', 'Other']];
+    const CATEGORIES = [['rent', 'Office rent'], ['utilities', 'Utilities'], ['maintenance', 'Maintenance'], ['office', 'Office'], ['travel', 'Travel'], ['marketing', 'Marketing'], ['other', 'Other']];
+    const options = (list) => list.map(([value, label]) => `<option value="${esc(value)}">${esc(label)}</option>`).join('');
+    const partyFields = (label, types) => `
+        <label>${label}<select name="party_type" id="rcPartyType">${options(types)}</select></label>
+        <label id="rcPartyPickBox">Name<select name="party_pick" id="rcPartyPick"></select></label>
+        <label id="rcPartyNameBox">Name<input type="text" name="party_name" id="rcPartyName" maxlength="100"></label>`;
+    const moneyFields = (label, methods) => `
+        <label>${label}<select name="method" id="rcMethod">${options(methods)}</select></label>
+        <div id="rcBankBox"><label id="rcBankGroup">Bank account<select name="bank" id="rcBank"></select></label></div>`;
+
+    // The name list follows the type: riders, stores, staff, customers and banks are picked, others are typed.
+    async function fillParty() {
+        const type = el('rcPartyType').value;
+        const listed = LISTED.includes(type);
+        const pick = el('rcPartyPick');
+        el('rcPartyPickBox').hidden = !listed;
+        el('rcPartyNameBox').hidden = listed || type === 'expense';
+        pick.required = listed;
+        el('rcPartyName').required = !listed && type !== 'expense';
+        pick.innerHTML = '<option value="">Select...</option>';
+        if (!listed) return;
+        const rows = await fetchFinancialEntities(type);
+        if (!pick.isConnected || el('rcPartyType').value !== type) return;
+        rows.forEach((r) => pick.add(new Option(r.name, r.id)));
+    }
+    function partyOf(v) {
+        if (!LISTED.includes(v.party_type)) return { name: String(v.party_name || '').trim(), id: null };
+        const option = el('rcPartyPick').selectedOptions[0];
+        return { name: option ? option.textContent : '', id: /^\d+$/.test(v.party_pick) ? v.party_pick : null };
+    }
+    const saved = (text) => { if (typeof showSuccess === 'function') showSuccess('Saved', text, 5000); };
+
+    const FORMS = {
+        opening: {
+            title: 'Set opening balance',
+            fields: (s) => `
+                <label>Date<input type="date" name="date" required max="${todayYmd()}" value="${esc((s && s.opening_date) || entryDate(s))}"></label>
+                <label>Cash in hand (Rs)<input type="number" name="amount" step="0.01" required value="${esc(s && s.opening_set ? s.opening_amount : '')}"></label>`,
+            send: (v) => api('daybook-opening', 'PUT', { date: v.date, amount: Number(v.amount) })
+        },
+        // An office expense is saved as an Expense; money paid to someone as a payment voucher in their name.
+        expense: {
+            title: 'Add expense',
+            fields: (s) => `
+                <label>Date<input type="date" name="date" required max="${todayYmd()}" value="${esc(entryDate(s))}"></label>
+                ${partyFields('Paid to', [['expense', 'Expense'], ...(can('cpv') ? PARTIES : [])])}
+                <div id="rcExpenseBox">
+                    <label>Expense type<select name="category" id="rcCategory">${options(CATEGORIES)}</select></label>
+                    <label>Paid to (name)<input type="text" name="vendor" id="rcVendor" maxlength="100"></label>
+                </div>
+                <label>Amount (Rs)<input type="number" name="amount" step="0.01" min="0.01" required></label>
+                <label>Details<input type="text" name="description" id="rcDescription" maxlength="250"></label>
+                <label id="rcGlExpenseBox">Ledger account<select id="rcGlExpense"></select></label>
+                <label id="rcGlPaymentBox">Ledger account<select id="rcGlPayment"></select></label>
+                ${moneyFields('Paid by', [['cash', 'Cash'], ['bank_transfer', 'Bank transfer']])}`,
+            async ready() {
+                const used = await fetchFinancialEntities('expense');
+                const category = el('rcCategory');
+                if (!category) return null;
+                const known = new Set(CATEGORIES.flat().map((x) => x.toLowerCase()));
+                used.filter((e) => !known.has(String(e.name).toLowerCase())).forEach((e) => category.add(new Option(e.name, e.name)));
+                const bank = createBankAccountField({ selectId: 'rcBank', groupId: 'rcBankGroup', methodId: 'rcMethod' });
+                const expenseAccount = createLedgerAccountField({ selectId: 'rcGlExpense', kind: 'expense', watch: ['rcCategory', 'rcDescription'],
+                    read: () => (category.isConnected ? { category: category.value, description: el('rcDescription').value } : null) });
+                const paymentAccount = createLedgerAccountField({ selectId: 'rcGlPayment', kind: 'payment', watch: ['rcPartyType', 'rcPartyPick', 'rcPartyName', 'rcDescription'],
+                    read: () => {
+                        const type = el('rcPartyType').value;
+                        if (type === 'expense') return null;
+                        const party = partyOf({ party_type: type, party_pick: el('rcPartyPick').value, party_name: el('rcPartyName').value });
+                        return { payee_type: type, payee_name: party.name, payee_id: party.id || '', purpose: el('rcDescription').value };
+                    } });
+                const sync = () => {
+                    const office = el('rcPartyType').value === 'expense';
+                    el('rcExpenseBox').hidden = !office;
+                    el('rcGlExpenseBox').hidden = !office;
+                    el('rcGlPaymentBox').hidden = office;
+                    el('rcBankBox').hidden = office;
+                    el('rcMethod').querySelector('[value="bank_transfer"]').disabled = !office && !can('bpv');
+                    if (!office && !can('bpv')) el('rcMethod').value = 'cash';
+                    bank.show().then(() => { if (office) el('rcBank').required = false; });
+                };
+                el('rcPartyType').addEventListener('change', () => { fillParty(); sync(); });
+                el('rcMethod').addEventListener('change', sync);
+                sync();
+                await Promise.all([fillParty(), expenseAccount.reset(), paymentAccount.reset()]);
+                return { bank, expenseAccount, paymentAccount };
+            },
+            async send(v, tools) {
+                if (v.party_type === 'expense') {
+                    const { expense } = await api('expenses', 'POST', { expense_date: v.date, category: v.category, amount: Number(v.amount), vendor_name: v.vendor, description: v.description, payment_method: v.method, gl_account_code: tools.expenseAccount.value() });
+                    saved(`${expense.expense_number} is waiting for approval.`);
+                    return;
+                }
+                const party = partyOf(v);
+                const { voucher } = await api('payment-vouchers', 'POST', { voucher_date: v.date, payee_type: v.party_type, payee_name: party.name, payee_id: party.id, amount: Number(v.amount), purpose: v.description, payment_method: v.method, bank_account_code: tools.bank.value(), gl_account_code: tools.paymentAccount.value() });
+                saved(`${voucher.voucher_number} is waiting for approval. It shows in the Day Book once approved.`);
+            }
+        },
+        income: {
+            title: 'Add income',
+            fields: (s) => `
+                <label>Date<input type="date" name="date" required max="${todayYmd()}" value="${esc(entryDate(s))}"></label>
+                ${partyFields('Received from', [['other', 'Other'], ...PARTIES.filter(([type]) => type !== 'other')])}
+                <label>Amount (Rs)<input type="number" name="amount" step="0.01" min="0.01" required></label>
+                <label>Details<input type="text" name="description" id="rcDescription" maxlength="250"></label>
+                <label>Ledger account<select id="rcGlReceipt"></select></label>
+                ${moneyFields('Received by', [['cash', 'Cash'], ...(can('brv') ? [['bank_transfer', 'Bank transfer']] : [])])}`,
+            async ready() {
+                const bank = createBankAccountField({ selectId: 'rcBank', groupId: 'rcBankGroup', methodId: 'rcMethod' });
+                const account = createLedgerAccountField({ selectId: 'rcGlReceipt', kind: 'receipt', watch: ['rcPartyType', 'rcPartyPick', 'rcPartyName'],
+                    read: () => {
+                        const type = el('rcPartyType').value;
+                        const party = partyOf({ party_type: type, party_pick: el('rcPartyPick').value, party_name: el('rcPartyName').value });
+                        return { payer_type: type, payer_name: party.name, payer_id: party.id || '' };
+                    } });
+                el('rcPartyType').addEventListener('change', fillParty);
+                await Promise.all([fillParty(), bank.show(), account.reset()]);
+                return { bank, account };
+            },
+            async send(v, tools) {
+                const party = partyOf(v);
+                const { voucher } = await api('receipt-vouchers', 'POST', { voucher_date: v.date, payer_type: v.party_type, payer_name: party.name, payer_id: party.id, amount: Number(v.amount), description: v.description, payment_method: v.method, bank_account_code: tools.bank.value(), gl_account_code: tools.account.value() });
+                // The cash a rider hands in was already counted with the orders, and a store's money is not income.
+                const note = v.party_type === 'rider' ? ' It lowers the rider\'s cash balance; the Day Book already counts this cash with the orders.'
+                    : v.party_type === 'store' ? ' It changes the store\'s balance, not the income.' : '';
+                saved(`${voucher.voucher_number} is waiting for approval.${note}`);
+            }
+        }
+    };
+
+    async function openForm(kind) {
+        const form = FORMS[kind];
+        if (!form) return;
+        detailTurn += 1;
+        const box = modalBox();
+        const summary = state.report && state.report.data.summary;
+        box.innerHTML = `<form class="rc-modal-card" role="dialog" aria-modal="true" aria-label="${esc(form.title)}" novalidate>
+            <h3>${esc(form.title)}</h3>
             <div class="rc-modal-fields">${form.fields(summary)}</div>
-            <p class="rc-modal-error" hidden></p>
+            <p class="rc-modal-error" role="alert" hidden></p>
             <div class="rc-modal-buttons"><button type="button" class="btn btn-secondary" data-rc-close>Cancel</button><button type="submit" class="btn btn-primary">Save</button></div>
         </form>`;
         box.hidden = false;
         const f = box.querySelector('form');
         const first = f.querySelector('input, select');
         if (first) first.focus();
+        const tools = form.ready ? form.ready() : Promise.resolve(null);
         f.addEventListener('submit', async (event) => {
             event.preventDefault();
             const error = f.querySelector('.rc-modal-error');
@@ -226,7 +390,7 @@
             const values = Object.fromEntries(new FormData(f).entries());
             f.querySelector('[type=submit]').disabled = true;
             try {
-                await form.send(values);
+                await form.send(values, await tools);
                 box.hidden = true;
                 await load();
             } catch (e) {
@@ -242,7 +406,19 @@
         if (!target.closest) return;
         const action = target.closest('[data-rc-action]');
         if (action) openForm(action.dataset.rcAction);
-        if (target.closest('[data-rc-close]') || target.id === 'rcModal') el('rcModal').hidden = true;
+        const voucher = target.closest('[data-rc-voucher]');
+        if (voucher) VOUCHERS[voucher.dataset.rcVoucher].open();
+        const row = target.closest('[data-rc-line], [data-rc-day]');
+        if (row) openRow(row);
+        if (target.closest('[data-rc-close]') || target.id === 'rcModal') { detailTurn += 1; el('rcModal').hidden = true; }
+    });
+    document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && el('rcModal') && !el('rcModal').hidden) { detailTurn += 1; el('rcModal').hidden = true; }
+        if (event.key === 'Enter' && event.target.matches && event.target.matches('[data-rc-line], [data-rc-day]')) openRow(event.target);
+    });
+    // A voucher saved from the buttons above the Day Book.
+    document.addEventListener('financial-document-saved', () => {
+        if (state.report && state.report.report.key === 'day-book' && el('rcResult').offsetParent) load();
     });
 
     function exportExcel() {
@@ -313,11 +489,6 @@
             y += 19;
         }
         doc.setFontSize(8);
-        if (sections.length > 1 && data.notes && data.notes[0]) {
-            const lines = doc.splitTextToSize(data.notes[0], doc.internal.pageSize.getWidth() - 28);
-            doc.text(lines, 14, y);
-            y += lines.length * 3.6 + 2;
-        }
         sections.forEach((section) => {
             if (section.title) {
                 if (y > doc.internal.pageSize.getHeight() - 30) { doc.addPage(); y = 16; }

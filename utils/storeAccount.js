@@ -197,7 +197,7 @@ async function loadStoreAccountData(db, { storeId = null } = {}) {
 
   const [items] = await db.query(
     `SELECT oi.id, oi.order_id, o.order_number, COALESCE(oi.store_id, p.store_id) AS store_id,
-            oi.quantity, oi.price, (oi.price * oi.quantity) AS item_value,
+            p.name AS product_name, oi.quantity, oi.price, (oi.price * oi.quantity) AS item_value,
             ${storePayableLineSql()} AS store_payable,
             oi.settlement_id, o.payment_status,
             DATE_FORMAT(o.created_at, '%Y-%m-%d %H:%i:%s') AS order_created_ts,
@@ -335,6 +335,8 @@ function buildAccounts(raw) {
       id: Number(it.id),
       order_id: Number(it.order_id),
       order_number: it.order_number,
+      product: it.product_name || '',
+      quantity: Number(it.quantity || 0),
       ts,
       date: String(ts || '').slice(0, 10),
       order_date: String(it.order_created_ts || '').slice(0, 10),

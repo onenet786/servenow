@@ -25,8 +25,8 @@
     return new Date(y, m - 1, 1).toLocaleDateString('en-GB', { month: 'short', year: '2-digit' });
   };
 
-  const tile = ({ label, value, note, tone = '', go = '' }) => `
-    <button type="button" class="dx-tile ${tone ? `dx-${tone}` : ''}" ${go ? `data-dx-go="${go}"` : 'disabled'}>
+  const tile = ({ label, value, note, tone = '', go = '', status = '' }) => `
+    <button type="button" class="dx-tile ${tone ? `dx-${tone}` : ''}" ${go ? `data-dx-go="${go}" data-dx-status="${status}"` : 'disabled'}>
       <span class="dx-label">${esc(label)}</span>
       <span class="dx-value">${esc(value)}</span>
       <span class="dx-note">${esc(note || '')}</span>
@@ -117,9 +117,9 @@
 
     if (m) {
       html += `<div class="dx-grid">
-        ${tile({ label: 'Draft vouchers', value: count(m.vouchers.draft_count), note: rupees(m.vouchers.draft_amount), tone: m.vouchers.draft_count ? 'bar-warn' : '', go: 'payment-vouchers' })}
-        ${tile({ label: 'Awaiting approval', value: count(m.vouchers.pending_count), note: rupees(m.vouchers.pending_amount), tone: m.vouchers.pending_count ? 'bar-warn' : '', go: 'payment-vouchers' })}
-        ${tile({ label: 'Approved, not paid', value: count(m.vouchers.approved_count), note: rupees(m.vouchers.approved_amount), tone: m.vouchers.approved_count ? 'bar-warn' : '', go: 'payment-vouchers' })}
+        ${tile({ label: 'Draft vouchers', value: count(m.vouchers.draft_count), note: rupees(m.vouchers.draft_amount), tone: m.vouchers.draft_count ? 'bar-warn' : '', go: m.vouchers.tabs.draft, status: 'draft' })}
+        ${tile({ label: 'Awaiting approval', value: count(m.vouchers.pending_count), note: rupees(m.vouchers.pending_amount), tone: m.vouchers.pending_count ? 'bar-warn' : '', go: m.vouchers.tabs.pending, status: 'pending' })}
+        ${tile({ label: 'Paid by voucher this month', value: rupees(m.vouchers.approved_amount), note: `${count(m.vouchers.approved_count)} approved vouchers`, go: m.vouchers.tabs.approved, status: 'approved' })}
         ${tile({ label: 'Pending expenses', value: count(m.expenses.count), note: rupees(m.expenses.amount), tone: m.expenses.count ? 'bar-info' : '', go: 'expenses' })}
       </div>
       <div class="dx-grid">
@@ -175,6 +175,9 @@
   document.addEventListener('click', (event) => {
     const go = event.target.closest?.('[data-dx-go]');
     if (!go) return;
+    // A voucher tile opens its list already filtered; any other way in shows all of them.
+    const filter = { 'payment-vouchers': 'paymentVoucherStatusFilter', 'bank-payment-vouchers': 'bankPaymentVoucherStatusFilter' }[go.dataset.dxGo];
+    if (filter && document.getElementById(filter)) document.getElementById(filter).value = go.dataset.dxStatus || '';
     document.querySelector(`.tab-link[data-tab="${go.dataset.dxGo}"]`)?.click();
   });
 

@@ -1,11 +1,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { fakeDb } = require('./helpers');
-const { cashDayBook } = require('../services/cashDayBook');
+const { cashDayBook, dayBookLine } = require('../services/cashDayBook');
 const { REPORTS } = require('../services/reportsCentre');
 
 // A cash store (owed cost price, paid by the rider at pickup) and a credit store (10% discount).
-function dayBookDb({ opening = { amount: '100', date: '2026-11-01' } } = {}) {
+function dayBookDb({ opening = { amount: '100', date: '2026-11-01' }, riderPay = false } = {}) {
   const settings = new Map(opening ? [['daybook_opening_amount', opening.amount], ['daybook_opening_date', opening.date]] : []);
   const stores = [
     { id: 1, name: 'Cash Bakery', payment_term: 'Cash Only', store_discount_percent: 0, store_discount_apply_all_products: 0, commission_rate: 0, payment_grace_days: 0, is_active: 1 },
@@ -40,12 +40,17 @@ function dayBookDb({ opening = { amount: '100', date: '2026-11-01' } } = {}) {
     { id: 104, total_amount: 100, delivery_fee: 100, method: 'cash', updated: '2026-11-02' },
   ];
   // The 1 Nov entry belongs to the opening balance, not to 2 Nov's fuel by rider.
-  const fuel = [{ rider_id: 7, date: '2026-11-02', fuel_cost: 350, distance: 40, rider: 'Ali Raza' }, { rider_id: 7, date: '2026-11-01', fuel_cost: 100, distance: 10, rider: 'Ali Raza' }];
+  const fuel = [{ rider_id: 7, date: '2026-11-02', fuel_cost: 350, distance: 40, start_meter: '1000', end_meter: '1040', petrol_rate: 260, rider: 'Ali Raza' }, { rider_id: 7, date: '2026-11-01', fuel_cost: 100, distance: 10, rider: 'Ali Raza' }];
+  const ping = (day, time, latitude) => ({ rider_id: 7, latitude, longitude: 70.96, created_at: `${day} ${time}`, date: day });
+  const pings = [ping('2026-11-01', '10:00:00', 30.40), ping('2026-11-01', '10:05:00', 30.44), ping('2026-11-02', '10:00:00', 30.46), ping('2026-11-02', '10:01:00', 30.47), ping('2026-11-02', '10:01:00', 30.47), ping('2026-11-02', '10:02:00', 30.48)];
   const expenses = [
     { id: 1, ref: 'EXP-1', date: '2026-11-02', category: 'rent', description: 'November', vendor_name: 'Landlord', amount: 14000, status: 'paid', payment_method: 'cash' },
     { id: 2, ref: 'EXP-2', date: '2026-11-02', category: 'maintenance', description: 'Fan repair', vendor_name: '', amount: 500, status: 'pending', payment_method: 'cash' },
   ];
   const vouchers = [{ ref: 'CPV-9', date: '2026-11-02', payee_name: 'PTCL', payee_type: 'vendor', purpose: 'Internet', description: '', amount: 250, status: 'paid', payment_method: 'cash' }];
+  if (riderPay) vouchers.push(
+    { ref: 'CPV-10', date: '2026-11-02', payee_name: 'Ali Raza', payee_type: 'rider', purpose: 'Salary October', description: '', amount: 5000, status: 'approved', payment_method: 'cash' },
+    { ref: 'CPV-11', date: '2026-11-02', payee_name: 'Ali Raza', payee_type: 'rider', purpose: 'Petrol', description: '', amount: 1000, status: 'approved', payment_method: 'cash' });
   const receipts = [{ ref: 'CRV-3', date: '2026-11-02', payer_name: 'Scrap dealer', description: 'Old boxes', amount: 1000, status: 'draft', payment_method: 'cash' }];
   const inDates = (rows, params) => rows.filter((r) => (!params[0] || r.date >= params[params.length - 2]) && (!params[1] || r.date <= params[params.length - 1]));
 
@@ -64,6 +69,8 @@ function dayBookDb({ opening = { amount: '100', date: '2026-11-01' } } = {}) {
     if (/FROM orders o WHERE o.status = 'delivered'/.test(q)) return [delivered];
     if (q.includes("'%Y-%m-%d') AS first_collect")) return [[{ order_id: '101', first_collect: '2026-11-02' }]];
     if (/FROM riders_fuel_history/.test(q)) return [fuel.filter((e) => (!params[0] || e.date >= params[0]) && (!params[1] || e.date <= params[1]))];
+    // The same ping saved twice (one per carried order) counts once: 0.01 degree of latitude is 1.1 km.
+    if (/FROM rider_location_logs/.test(q)) return [pings.filter((p) => params.slice(0, -2).includes(p.rider_id) && p.date >= params[params.length - 2] && p.date <= params[params.length - 1])];
     if (/FROM admin_expenses/.test(q)) return [inDates(expenses, params)];
     return undefined;
   });
@@ -86,7 +93,7 @@ test('day book: opening, cash in and out in the owner\'s order, closing', async 
   assert.equal(line(r, 'Less: Wallet / Card Orders').cash_out, 400);
   const fuel = line(r, 'Fuel Charges by Riders');
   assert.equal(fuel.cash_out, 350);
-  assert.match(fuel.info, /40 km/);
+  assert.equal(fuel.info, 'Manual 40 km, GPS 2.2 km');
   assert.equal(line(r, 'Paid to Credit Stores').cash_out, 770); // settlement 720 + journal 50; reset and cash-store voucher left out
   assert.equal(line(r, 'Office Rent').cash_out, 14000);
   assert.equal(line(r, 'Other Expenses').cash_out, 750); // pending expense 500 + voucher 250
@@ -112,7 +119,16 @@ test('day book: opening, cash in and out in the owner\'s order, closing', async 
   assert.match(entries.rows.find((e) => e.reference === 'EXP-2').status, /not approved yet/);
   assert.match(entries.rows.find((e) => e.reference === 'CRV-3').status, /draft \(not approved yet\)/); // a new receipt counts while it waits
   assert.equal(line(r, 'Office Rent').info, '1 entry');
-  assert.deepEqual(riders.rows[0], { rider: 'Ali Raza', entries: 1, km: 40, amount: 350, per_km: 8.75 });
+  assert.deepEqual(riders.rows[0], { rider: 'Ali Raza', entries: 1, km: 40, gps_km: 2.2, diff: -37.8, amount: 350, per_km: 8.75, _line: 'fuel', _rider: 7 });
+});
+
+test('day book: paying a rider is an expense; a rider fuel voucher is not, fuel is counted from the fuel entries', async () => {
+  const period = { from: '2026-11-02', to: '2026-11-02' };
+  const before = await cashDayBook(dayBookDb().db, period);
+  const after = await cashDayBook(dayBookDb({ riderPay: true }).db, period);
+  assert.equal(after.summary.cash_out - before.summary.cash_out, 5000);
+  assert.equal(line(after, 'Fuel Charges by Riders').cash_out, 350);
+  assert.ok(after.sections[3].rows.some((e) => e.reference === 'CPV-10' && e.type === 'Rider pay'));
 });
 
 test('day book: a period carries each day forward; no opening set starts from zero', async () => {
@@ -126,7 +142,8 @@ test('day book: a period carries each day forward; no opening set starts from ze
   const r = await cashDayBook(fresh, { from: '2026-11-02', to: '2026-11-02' });
   assert.equal(r.summary.opening, 0);
   assert.equal(r.summary.opening_set, false);
-  assert.ok(r.notes.some((n) => /opening balance is not set/.test(n)));
+  assert.equal(line(r, 'Opening Balance').info, 'Not set yet');
+  assert.equal(r.notes, undefined, 'no explanatory texts on the Day Book');
 });
 
 test('day book: no dates means today, and it is listed under Accounts with its buttons', async () => {
@@ -134,20 +151,20 @@ test('day book: no dates means today, and it is listed under Accounts with its b
   const r = await cashDayBook(db, {}, { today: '2026-11-01' });
   assert.equal(r.summary.from, '2026-11-01');
   assert.equal(r.summary.closing, 900);
-  assert.deepEqual(r.actions, ['opening', 'expense', 'income']);
+  assert.deepEqual(r.actions, ['opening', 'expense', 'income', 'cpv', 'crv', 'bpv', 'brv', 'jnv']);
   const entry = REPORTS.find((x) => x.key === 'day-book');
   assert.equal(entry.group, 'Accounts');
   assert.deepEqual(entry.filters, []);
 });
 
-test('day book opening balance: only an admin can set it, staff with accounts reports can read it', async () => {
+test('day book opening balance: only an admin can set it, staff with the Day Book right can read it', async () => {
   const { request, activeAccount } = require('./helpers');
   const financial = require('../routes/financial');
   const staff = { id: 7, user_type: 'standard_user', email: 's@x.pk' };
   const { db } = fakeDb((q, p) => {
     const a = activeAccount(q, 'standard_user');
     if (a) return a;
-    if (/FROM user_permissions WHERE user_id = \? AND permission_key/.test(q)) return [p.slice(1).includes('report_centre_accounts') ? [{ 1: 1 }] : []];
+    if (/FROM user_permissions WHERE user_id = \? AND permission_key/.test(q)) return [p.slice(1).includes('report_centre_day_book') ? [{ 1: 1 }] : []];
     return undefined;
   });
   assert.equal((await request(financial, '/api/financial', db, { path: '/api/financial/daybook-opening', user: staff })).status, 200);
@@ -156,4 +173,46 @@ test('day book opening balance: only an admin can set it, staff with accounts re
   const { db: adb } = fakeDb((q) => activeAccount(q, 'admin'));
   assert.equal((await request(financial, '/api/financial', adb, { method: 'PUT', path: '/api/financial/daybook-opening', user: admin, body: { amount: 'x', date: '2026-11-01' } })).status, 400);
   assert.equal((await request(financial, '/api/financial', adb, { method: 'PUT', path: '/api/financial/daybook-opening', user: admin, body: { amount: 2500, date: '2026-11-01' } })).status, 200);
+});
+
+test('day book details: every row lists entries that add up to it', async () => {
+  for (const period of [{ from: '2026-11-02', to: '2026-11-02' }, { from: '2026-11-01', to: '2026-11-02' }]) {
+    const { db } = dayBookDb({ riderPay: true });
+    const r = await cashDayBook(db, period);
+    const column = { cash_items: null, orders: 'delivery', not_cash: 'total' };
+    for (const row of r.rows.filter((x) => !x._kind)) {
+      const d = await dayBookLine(db, row._line, period);
+      assert.ok(d, `${row.detail} has details`);
+      const key = row._line === 'cash_items' ? (row.cash_out ? 'cost' : 'sale') : row._line === 'credit_items' ? 'sale' : column[row._line] || 'amount';
+      const sum = d.rows.reduce((s, x) => s + x[key], 0);
+      assert.ok(Math.abs(sum - (row.cash_in + row.cash_out)) < 0.005, `${row.detail}: ${sum}`);
+    }
+    for (const row of r.sections[1].rows) assert.ok(await dayBookLine(db, row._line, period), row.detail);
+    const total = await dayBookLine(db, r.rows.find((x) => x._kind === 'closing')._line, period);
+    assert.equal(total.rows[total.rows.length - 1].closing, r.summary.closing);
+  }
+});
+
+test('day book details: opening shows the days before the period; fuel can be one rider; unknown rows have none', async () => {
+  const period = { from: '2026-11-02', to: '2026-11-02' };
+  const opening = await dayBookLine(dayBookDb().db, 'opening', period);
+  assert.deepEqual(opening.rows.map((d) => [d.date, d.opening, d.closing]), [['2026-11-01', 100, 900]]);
+  assert.equal((await dayBookLine(dayBookDb().db, 'fuel', period, { riderId: 8 })).rows.length, 0);
+  assert.equal((await dayBookLine(dayBookDb().db, 'fuel', period, { riderId: 7 })).rows.length, 1);
+  assert.equal(await dayBookLine(dayBookDb().db, 'nothing', period), null);
+});
+
+test('day book fuel: meter readings, manual km and GPS km side by side; two entries on one day share its GPS km', async () => {
+  const fuel = await dayBookLine(dayBookDb().db, 'fuel', { from: '2026-11-02', to: '2026-11-02' });
+  assert.deepEqual(fuel.rows, [{ date: '2026-11-02', rider: 'Ali Raza', start: '1000', end: '1040', km: 40, gps_km: 2.2, diff: -37.8, rate: 260, amount: 350 }]);
+  assert.deepEqual(fuel.totals, { km: 40, gps_km: 2.2, diff: -37.8, amount: 350 });
+
+  const { db } = dayBookDb();
+  const query = db.query.bind(db);
+  db.query = async (q, params) => (/FROM riders_fuel_history/.test(q)
+    ? [[20, 25].map((distance) => ({ rider_id: 7, date: '2026-11-02', fuel_cost: 100, distance, rider: 'Ali Raza' }))]
+    : query(q, params));
+  const two = await dayBookLine(db, 'fuel', { from: '2026-11-02', to: '2026-11-02' });
+  assert.deepEqual(two.rows.map((r) => [r.km, r.gps_km, r.diff]), [[20, '', ''], [25, 2.2, -42.8]]);
+  assert.deepEqual([two.totals.km, two.totals.gps_km, two.totals.diff], [45, 2.2, -42.8]);
 });

@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:provider/provider.dart';
 import 'package:logger/logger.dart';
 import 'package:geolocator/geolocator.dart';
@@ -11,6 +10,7 @@ import 'attendance_screen.dart';
 import '../providers/auth_provider.dart';
 import '../providers/notification_provider.dart';
 import '../services/api_service.dart';
+import '../services/location_hub.dart';
 import '../services/rider_background_tracking_service.dart';
 import '../utils/customer_language.dart';
 import '../widgets/notification_bell_widget.dart';
@@ -1254,7 +1254,11 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen>
       barrierDismissible: false,
       builder: (dialogCtx) => AlertDialog(
         title: Text(_tr('Location use')),
-        content: Text(_tr('ServeNow collects your location to show your live position to the customer during a delivery, even when the phone is locked or the app is in the background. It stops when your deliveries are finished.')),
+        content: Text(
+          _tr(
+            'ServeNow collects your location to show your live position to the customer during a delivery, even when the phone is locked or the app is in the background. It stops when your deliveries are finished.',
+          ),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogCtx).pop(false),
@@ -1347,53 +1351,16 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen>
   ///   instead of continuous best-for-navigation GPS, which is the main
   ///   battery cost while a rider waits for orders.
   ///
-  /// The background service (RiderBackgroundTrackingService) only runs when
-  /// the rider allowed location "all the time". Otherwise, on Android, the
-  /// delivery stream runs as a foreground service (ongoing notification), so
-  /// the customer's live map keeps updating while the phone is locked or the
-  /// rider is in another app, with "While using the app" permission only.
-  Future<void> _startLocationTracking() async {
+  /// The settings, and the foreground service that keeps the delivery stream
+  /// alive with the phone locked, are in [LocationHub].
+  void _startLocationTracking() {
     _locationStreamSubscription?.cancel();
-    _locationStreamSubscription = null;
-
     final highAccuracy = _assignedDeliveries.isNotEmpty;
     _trackingHighAccuracy = highAccuracy;
 
-    var useForegroundService = false;
-    if (highAccuracy && defaultTargetPlatform == TargetPlatform.android) {
-      final permission = await Geolocator.checkPermission();
-      useForegroundService = permission == LocationPermission.whileInUse;
-    }
-    if (!mounted || _trackingHighAccuracy != highAccuracy) return;
-
-    final LocationSettings locationSettings;
-    if (useForegroundService) {
-      locationSettings = AndroidSettings(
-        accuracy: LocationAccuracy.bestForNavigation,
-        distanceFilter: 10,
-        foregroundNotificationConfig: const ForegroundNotificationConfig(
-          notificationTitle: 'ServeNow delivery in progress',
-          notificationText: 'Sharing your location with the customer.',
-          notificationChannelName: 'ServeNow rider tracking',
-          enableWakeLock: true,
-          setOngoing: true,
-        ),
-      );
-    } else if (highAccuracy) {
-      locationSettings = const LocationSettings(
-        accuracy: LocationAccuracy.bestForNavigation,
-        distanceFilter: 10,
-      );
-    } else {
-      locationSettings = const LocationSettings(
-        accuracy: LocationAccuracy.medium,
-        distanceFilter: 100,
-      );
-    }
-
-    await _locationStreamSubscription?.cancel();
-    _locationStreamSubscription =
-        Geolocator.getPositionStream(locationSettings: locationSettings).listen(
+    _locationStreamSubscription = LocationHub.instance
+        .watch(highAccuracy ? LocationNeed.delivery : LocationNeed.idle)
+        .listen(
           (position) async {
             await _updateCurrentLocationFromPosition(position);
             if (_assignedDeliveries.isNotEmpty) {
@@ -1583,7 +1550,11 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen>
         drawer: _buildRiderDrawer(),
         appBar: AppBar(
           title: Text(_tr(_tabTitles[_selectedTabIndex.clamp(0, 3)])),
-          actions: const [AssistantButton(), NotificationBellWidget(), SizedBox(width: 4)],
+          actions: const [
+            AssistantButton(),
+            NotificationBellWidget(),
+            SizedBox(width: 4),
+          ],
         ),
         bottomNavigationBar: _buildBottomNavigationBar(),
         body: _isLoading
@@ -1694,7 +1665,10 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen>
               divider(),
               stat(Fmt.number(_completedDeliveries.length), _tr('Delivered')),
               divider(),
-              stat(Fmt.money(_walletBalance.roundToDouble()), _tr('Cash to hand in')),
+              stat(
+                Fmt.money(_walletBalance.roundToDouble()),
+                _tr('Cash to hand in'),
+              ),
             ],
           ),
         ],
@@ -2056,7 +2030,8 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen>
           // Green like every other primary action; "cash" is carried by
           // the label and the amber "Collect cash" callout above.
           return SwipeToConfirm(
-            label: '${_tr('Cash received')} · ${Fmt.money(total, urdu: _isUrdu)}',
+            label:
+                '${_tr('Cash received')} · ${Fmt.money(total, urdu: _isUrdu)}',
             confirmTitle: _tr('Confirm cash received?'),
             confirmLabel: _tr('Confirm'),
             cancelLabel: _tr('Cancel'),

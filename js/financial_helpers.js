@@ -1,4 +1,17 @@
 
+// Today on this computer. Not toISOString(): that is UTC, which is yesterday before 5 am in Pakistan.
+function localDateYmd(date = new Date()) {
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+// Fill a date box with a default. A date the user chose, or cleared, is left alone.
+function setDefaultDate(id, value = localDateYmd()) {
+    const box = document.getElementById(id);
+    if (!box || box.value !== (box.dataset.autoDate || '')) return;
+    box.value = value;
+    box.dataset.autoDate = value;
+}
+
 // Helper functions for dynamic payee/payer selection
 async function fetchFinancialEntities(type) {
     try {
@@ -53,6 +66,17 @@ async function updateVoucherTypeUI(type, nameInput, select, hidden, addBtn) {
     }
 }
 
+// Shows the saved party of a voucher in its list: by id, else by name (expense types and HR staff have no id).
+function chooseVoucherParty(select, hidden, id, name) {
+    hidden.value = id || '';
+    const found = [...select.options].find((o) => (id ? o.value === String(id) : o.dataset.name === name));
+    if (found) { select.value = found.value; return; }
+    const option = new Option(name, id || name);
+    option.dataset.name = name;
+    select.add(option);
+    select.value = option.value;
+}
+
 function handleVoucherTypeChange(typeSelectId, nameInputId, selectId, hiddenId, addBtnId) {
     const typeSelect = document.getElementById(typeSelectId);
     const nameInput = document.getElementById(nameInputId);
@@ -69,7 +93,7 @@ function handleVoucherTypeChange(typeSelectId, nameInputId, selectId, hiddenId, 
     select.addEventListener('change', () => {
         const selectedOption = select.options[select.selectedIndex];
         if (selectedOption.value) {
-            if (hidden) hidden.value = selectedOption.value;
+            if (hidden) hidden.value = /^\d+$/.test(selectedOption.value) ? selectedOption.value : ''; // expense types and HR staff go by name
             nameInput.value = selectedOption.dataset.name || selectedOption.textContent;
         } else {
             if (hidden) hidden.value = '';
@@ -158,9 +182,8 @@ async function chooseNewAccount(select, previous, type, valueOf, refill) {
     return account;
 }
 
-function createLedgerAccountField({ selectId, hintId, kind, read, watch }) {
+function createLedgerAccountField({ selectId, kind, read, watch }) {
     const select = document.getElementById(selectId);
-    const hint = document.getElementById(hintId);
     if (!select) return null;
     let byHand = false;
     let locked = false;
@@ -182,7 +205,7 @@ function createLedgerAccountField({ selectId, hintId, kind, read, watch }) {
             locked = false;
             select.disabled = false;
             setOptions(await loadLedgerAccounts());
-            if (mine === turn) { select.value = ''; if (hint) hint.textContent = ''; }
+            if (mine === turn) select.value = '';
             return;
         }
         const [list, answer] = await Promise.all([
@@ -202,11 +225,6 @@ function createLedgerAccountField({ selectId, hintId, kind, read, watch }) {
         }
         select.disabled = locked;
         select.value = locked ? suggested : (byHand ? current : suggested);
-        if (hint) {
-            hint.textContent = locked
-                ? 'Fixed: this party has its own balance in the ledger.'
-                : (byHand ? 'Chosen by you.' : 'Suggested from the details above. You can change it.');
-        }
     }
 
     const later = () => {
@@ -225,13 +243,11 @@ function createLedgerAccountField({ selectId, hintId, kind, read, watch }) {
             const account = await chooseNewAccount(select, previous, kind === 'receipt' ? 'income' : 'expense',
                 (a) => a.code, async () => setOptions(await loadLedgerAccounts(), select.value));
             byHand = Boolean(account) || (previous !== '');
-            if (hint) hint.textContent = account ? 'Chosen by you.' : hint.textContent;
             previous = select.value;
             return;
         }
         byHand = select.value !== '';
         previous = select.value;
-        if (hint) hint.textContent = byHand ? 'Chosen by you.' : 'Picked automatically from the details above.';
     });
 
     return {
@@ -250,10 +266,35 @@ function createLedgerAccountField({ selectId, hintId, kind, read, watch }) {
                 if (account) select.add(new Option(ledgerAccountLabel(account), account.code));
             }
             select.value = code;
-            if (hint) hint.textContent = 'Chosen by you.';
         },
         value: () => (locked ? '' : select.value)
     };
+}
+
+// The Bank Account box: which bank a cheque or bank transfer moves through. Hidden for cash.
+function createBankAccountField({ selectId, groupId, methodId }) {
+    const select = document.getElementById(selectId);
+    const group = document.getElementById(groupId);
+    const method = document.getElementById(methodId);
+    if (!select || !group || !method) return null;
+    let turn = 0;
+
+    async function show(code) {
+        const mine = ++turn;
+        const bank = method.value !== 'cash';
+        group.style.display = bank ? '' : 'none';
+        select.required = bank;
+        if (!bank) { select.value = ''; return; }
+        const banks = (await loadLedgerAccounts()).filter((a) => a.bank);
+        if (mine !== turn) return;
+        const keep = code === undefined ? select.value : (code || '');
+        select.innerHTML = '<option value="">Choose the bank...</option>';
+        banks.forEach((a) => select.add(new Option(ledgerAccountLabel(a), a.code)));
+        if (keep && ![...select.options].some((o) => o.value === keep)) select.add(new Option(keep, keep));
+        select.value = keep || (banks.length === 1 ? banks[0].code : '');
+    }
+    method.addEventListener('change', () => show());
+    return { show, value: () => (method.value === 'cash' ? '' : select.value) };
 }
 
 // A journal entry's account: the full chart. An old entry keeps its own wording until it is changed.

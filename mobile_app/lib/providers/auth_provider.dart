@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_stripe/flutter_stripe.dart';
@@ -7,6 +9,7 @@ import 'dart:convert';
 import '../models/user.dart';
 import '../services/api_service.dart';
 import '../services/branch_service.dart';
+import '../services/duty_tracking_service.dart';
 import '../services/rider_background_tracking_service.dart';
 
 class AuthProvider with ChangeNotifier {
@@ -42,7 +45,13 @@ class AuthProvider with ChangeNotifier {
     return _googleSignInInitialization ??= GoogleSignIn.instance.initialize();
   }
 
+  /// Riders and office staff can be on the staff list; the server knows.
+  void refreshDutyTracking() {
+    if (isRider || isAdmin) unawaited(DutyTrackingService.instance.refresh());
+  }
+
   Future<void> _syncRiderTrackingSession() async {
+    refreshDutyTracking();
     final token = _token?.trim();
     if (_user?.userType == 'rider' && token != null && token.isNotEmpty) {
       try {
@@ -72,6 +81,7 @@ class AuthProvider with ChangeNotifier {
 
   Future<void> _clearLocalSession({bool clearPushToken = true}) async {
     await RiderBackgroundTrackingService.instance.stop(clearToken: true);
+    DutyTrackingService.instance.end();
     _token = null;
     _refreshToken = null;
     _user = null;

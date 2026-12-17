@@ -3,7 +3,8 @@
 //  - status changes must follow the document's allowed transitions; paid,
 //    received, completed, rejected and cancelled documents are final
 //  - financial fields are read-only once a document is approved/posted;
-//    corrections go through a reversing journal voucher
+//    corrections go through void or unapprove (owner accounts, services/voucherCorrections.js)
+//    or a reversing journal voucher
 //  - maker-checker: the person who prepared a document cannot approve or pay it
 //  - approving needs its own right: creating a document never includes approving it
 //
@@ -23,7 +24,7 @@ const DOCUMENTS = {
       cancelled: [],
     },
     lockedStatuses: ['approved', 'paid'],
-    lockedFields: { gl_account_code: 'gl_account_code', amount: 'amount', payee_name: 'payee_name', payee_type: 'payee_type', payee_id: 'payee_id', payment_method: 'payment_method' },
+    lockedFields: { gl_account_code: 'gl_account_code', bank_account_code: 'bank_account_code', amount: 'amount', purpose: 'purpose', payee_name: 'payee_name', payee_type: 'payee_type', payee_id: 'payee_id', payment_method: 'payment_method' },
     checkerStatuses: ['approved', 'paid'],
   },
   receipt_voucher: {
@@ -39,7 +40,7 @@ const DOCUMENTS = {
       cancelled: [],
     },
     lockedStatuses: ['received'],
-    lockedFields: { gl_account_code: 'gl_account_code', amount: 'amount', payer_name: 'payer_name', payer_type: 'payer_type', payer_id: 'payer_id', payment_method: 'payment_method' },
+    lockedFields: { gl_account_code: 'gl_account_code', bank_account_code: 'bank_account_code', amount: 'amount', payer_name: 'payer_name', payer_type: 'payer_type', payer_id: 'payer_id', payment_method: 'payment_method' },
     checkerStatuses: ['received'],
   },
   expense: {
@@ -127,6 +128,11 @@ async function checkDocumentUpdate(db, user, docType, id, body) {
     return { status: 409, message: `${cfg.label} is ${current} and can no longer be changed` };
   }
 
+  const final = APPROVE_RIGHTS[docType];
+  if (target && target === current && final && final.statuses.includes(target)) {
+    return { status: 409, message: `${cfg.label} is already ${current}` };
+  }
+
   if (target && target !== current && allowed && !allowed.includes(target)) {
     return { status: 409, message: `${cfg.label} cannot move from "${current}" to "${target}"` };
   }
@@ -137,7 +143,7 @@ async function checkDocumentUpdate(db, user, docType, id, body) {
       if (body[field] !== undefined && !sameValue(body[field], doc[column])) {
         return {
           status: 409,
-          message: `${field === 'gl_account_code' ? 'The ledger account' : field} cannot be changed once the ${cfg.label.toLowerCase()} is ${current}; correct it with a journal voucher`,
+          message: `${field === 'gl_account_code' ? 'The ledger account' : field === 'bank_account_code' ? 'The bank account' : field} cannot be changed once the ${cfg.label.toLowerCase()} is ${current}; correct it with a journal voucher`,
         };
       }
     }

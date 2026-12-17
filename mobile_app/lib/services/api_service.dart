@@ -952,6 +952,7 @@ class ApiService {
     required double latitude,
     required double longitude,
     required double accuracy,
+    String? reason,
   }) async {
     final uri = Uri.parse('$baseUrl/api/hr/attendance/mark');
     _logger.d('ApiService: POST $uri');
@@ -967,7 +968,24 @@ class ApiService {
         'latitude': latitude,
         'longitude': longitude,
         'accuracy': accuracy,
+        'reason': ?reason,
       }),
+    );
+    return _handleResponse(response);
+  }
+
+  /// Points of the way covered on duty. The answer's `gps` says whether to go on.
+  static Future<Map<String, dynamic>> sendDutyPoints(
+    String token,
+    List<Map<String, dynamic>> points,
+  ) async {
+    final response = await _post(
+      Uri.parse('$baseUrl/api/hr/attendance/gps'),
+      headers: {
+        'Authorization': 'Bearer $token',
+        'Content-Type': 'application/json',
+      },
+      body: jsonEncode({'points': points}),
     );
     return _handleResponse(response);
   }
@@ -1681,6 +1699,7 @@ class ApiService {
     double? heading,
     double? speed,
     double? accuracy,
+    bool dutyGps = false,
   }) async {
     final uri = Uri.parse('$baseUrl/api/orders/rider/location');
     _logger.d('ApiService: PUT $uri');
@@ -1688,6 +1707,9 @@ class ApiService {
       'latitude': latitude,
       'longitude': longitude,
     };
+    // This phone sends its duty distance itself, so the server must not add
+    // this ping to it.
+    if (dutyGps) body['duty_gps'] = true;
     final trimmedLocation = location?.trim();
     if (trimmedLocation != null && trimmedLocation.isNotEmpty) {
       body['location'] = trimmedLocation;

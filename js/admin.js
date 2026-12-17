@@ -12747,6 +12747,7 @@ async function applyRoleRestrictions() {
             
             const SALE_REPORT_RIGHT_KEYS = ['sale_report_order_wise', 'sale_report_store', 'sale_report_manual', 'sale_report_store_products', 'sale_report_combined_products', 'sale_report_with_delivery', 'sale_report_cash_credit', 'sale_report_cash_credit_type', 'sale_report_customers'];
             const FINANCIAL_REPORT_RIGHT_KEYS = ['menu_report_financial', 'report_daily_summary', 'report_weekly_summary', 'report_monthly_summary', 'report_order_summary', 'report_store_settlement', 'report_store_financials', 'report_rider_cash', 'report_rider_fuel', 'report_delivery_charges', 'report_expense', 'report_general_voucher', 'report_transactions_summary', 'report_comprehensive_cash', 'report_custom'];
+            const REPORTS_CENTRE_RIGHT_KEYS = ['report_centre_rider_cash_position', 'report_centre_hand_in_tracker', 'report_centre_rider_daily_tally', 'report_centre_fuel_vs_distance', 'report_centre_payables_ageing', 'report_centre_store_payment_register', 'report_centre_pickup_payments', 'report_centre_cash_store_check', 'report_centre_day_book', 'report_centre_daybook', 'report_centre_daily_cash_book', 'report_centre_suspense_review', 'report_centre_monthly_profit_loss', 'report_centre_expenses_by_category', 'report_centre_exceptions', 'report_centre_change_log', 'report_centre_sales_by_store', 'report_centre_sales_by_day', 'report_centre_sales_by_hour', 'report_centre_sales_by_payment'];
             const tabRules = [
                 { perms: ['menu_dashboard'], tabs: ['dashboard'] },
                 { perms: ['menu_orders'], tabs: ['orders'] },
@@ -12769,7 +12770,7 @@ async function applyRoleRestrictions() {
                 { perms: ['menu_general_ledger'], tabs: ['general-ledger'] },
                 { perms: ['menu_gl_accounts', 'menu_financial_dashboard'], tabs: ['gl-accounts'] },
                 { perms: ['report_store_payments'], tabs: ['store-payments'] },
-                { perms: ['report_centre_riders', 'report_centre_stores', 'report_centre_accounts', 'report_centre_control', 'report_centre_sales'], tabs: ['reports-centre'] },
+                { perms: REPORTS_CENTRE_RIGHT_KEYS, tabs: ['reports-centre'] },
 
                 { perms: ['menu_categories', 'menu_settings'], tabs: ['categories'] },
                 { perms: ['menu_units', 'menu_settings'], tabs: ['units'] },

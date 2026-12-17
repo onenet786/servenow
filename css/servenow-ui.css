@@ -5026,6 +5026,10 @@ body.sn-admin #reports-centre .rc-report-head { display: flex; flex-wrap: wrap; 
 body.sn-admin #reports-centre .rc-report-head .rc-title { margin: 0; }
 body.sn-admin #reports-centre .rc-period { margin: 0.15rem 0 0; color: var(--sn-muted, #64748b); font-weight: 600; }
 body.sn-admin #reports-centre .rc-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+body.sn-admin .rc-table tr.rc-row-link { cursor: pointer; }
+body.sn-admin .rc-table tr.rc-row-link:hover td { background: var(--sn-success-bg, #dcfce7); }
+body.sn-admin .rc-table tr.rc-row-link:focus-visible { outline: 2px solid var(--sn-success, #166534); outline-offset: -2px; }
+body.sn-admin .rc-table tr.rc-row-link td:first-child::after { content: "\203A"; margin-left: 0.4rem; color: var(--sn-muted, #6b7280); }
 body.sn-admin #reports-centre .rc-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.75rem; margin: 1rem 0 0.5rem; }
 body.sn-admin #reports-centre .rc-kpi { background: var(--sn-surface, #fff); border: 1px solid var(--sn-border, #e5e7eb); border-radius: var(--sn-radius-md, 12px); padding: 0.75rem 0.9rem; display: flex; flex-direction: column; gap: 0.2rem; }
 body.sn-admin #reports-centre .rc-kpi span { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--sn-muted, #6b7280); }
@@ -5051,9 +5055,35 @@ body.sn-admin #reports-centre .rc-table tr.rc-row-negative td.col-closing { colo
 .rc-modal-card { width: min(460px, 100%); max-height: calc(100vh - 32px); overflow: auto; background: var(--sn-surface, #fff); border-radius: var(--sn-radius-card, 16px); padding: 1.25rem; box-shadow: 0 20px 50px rgba(15, 23, 42, 0.25); }
 .rc-modal-card h3 { margin: 0 0 0.25rem; }
 .rc-modal-card .rc-note { margin: 0 0 0.75rem; color: var(--sn-muted, #6b7280); font-size: 0.85rem; }
+/* What is behind a Day Book row: wide, with its table scrolling inside */
+.rc-modal-card.rc-modal-wide { width: min(1100px, 100%); display: flex; flex-direction: column; overflow: hidden; }
+.rc-modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; margin-bottom: 0.75rem; }
+.rc-modal-head .rc-period { margin: 0; color: var(--sn-muted, #6b7280); font-weight: 600; font-size: 0.85rem; }
+.rc-modal-wide .table-responsive { overflow: auto; min-height: 0; }
+.rc-modal-wide .rc-table { margin: 0; }
+.rc-modal-wide .rc-table thead th { position: sticky; top: 0; z-index: 1; }
+.rc-modal-wide .rc-table tfoot td { position: sticky; bottom: 0; background: #f1f5f9; font-weight: 700; }
+.rc-modal-wide .rc-table .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.rc-modal-wide .rc-table .date { white-space: nowrap; }
+.rc-modal-wide .rc-table .neg { color: var(--sn-danger, #b91c1c); }
+.rc-modal [hidden] { display: none !important; }
+.rc-modal-fields > div { display: grid; gap: 0.65rem; }
 .rc-modal-fields { display: grid; gap: 0.65rem; }
 .rc-modal-fields label { display: grid; gap: 0.25rem; font-size: 0.85rem; font-weight: 600; }
 .rc-modal-fields input, .rc-modal-fields select { width: 100%; padding: 0.55rem 0.7rem; border: 1px solid var(--sn-border-strong, #d1d5db); border-radius: var(--sn-radius-sm, 10px); font: inherit; font-weight: 400; }
+.rc-modal-fields textarea { width: 100%; padding: 0.55rem 0.7rem; border: 1px solid var(--sn-border-strong, #d1d5db); border-radius: var(--sn-radius-sm, 10px); font: inherit; font-weight: 400; resize: vertical; }
+/* Void and unapprove (Financial lists) */
+body.sn-admin tr.vc-void-row td { color: var(--sn-muted, #6b7280); text-decoration: line-through; }
+body.sn-admin tr.vc-void-row td:nth-last-child(-n+2) { text-decoration: none; }
+body.sn-admin .vc-reason { display: block; max-width: 220px; margin-top: 0.25rem; color: var(--sn-muted, #6b7280); white-space: normal; }
+.vc-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.5rem 1rem; margin: 0 0 0.75rem; }
+.vc-facts dt { font-size: 0.75rem; color: var(--sn-muted, #6b7280); }
+.vc-facts dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.vc-label { margin: 0 0 0.25rem; font-weight: 600; font-size: 0.85rem; }
+.vc-effects, .vc-history { margin: 0 0 0.9rem; padding-left: 1.1rem; font-size: 0.9rem; }
+.vc-effects li { list-style: disc; }
+.vc-effects li, .vc-history li { margin-bottom: 0.35rem; overflow-wrap: anywhere; }
+.vc-history span { display: block; color: var(--sn-muted, #6b7280); }
 .rc-modal-error { margin: 0.75rem 0 0; color: var(--sn-danger, #b91c1c); font-size: 0.85rem; }
 .rc-modal-buttons { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 1rem; }
 

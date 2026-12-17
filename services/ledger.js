@@ -99,14 +99,45 @@ function journalAccount(name) {
   return '3900';
 }
 
+// Bank accounts are the asset codes 1010 to 1099. 1010 is the system's; the others are added on the Chart
+// of Accounts screen, one per bank, so each bank keeps its own balance.
+const BANK = '1010';
+const isBankCode = (code) => /^10[1-9]\d$/.test(String(code || '')) && (ACCOUNT_TYPES[code] || 'asset') === 'asset';
+const bankCodes = () => ACCOUNTS.filter(([code]) => isBankCode(code)).map(([code]) => code);
+const BANK_METHODS = ['bank_transfer', 'check', 'cheque', 'card'];
+const isBankMethod = (method) => BANK_METHODS.includes(String(method || '').toLowerCase());
+
+/** Where a voucher's own money is: office cash, or the bank account chosen on it (1010 when none was). */
+const moneyAccount = (method, bankCode = null) => (!isBankMethod(method) ? '1000' : isBankCode(bankCode) ? String(bankCode) : BANK);
+
+// "Meezan Bank" on the bank list is "1011 Meezan Bank Lahore" here. Anything unclear stays on 1010.
+function bankAccountFor(name) {
+  const plain = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const wanted = plain(name);
+  if (wanted.length < 3) return BANK;
+  const hits = ACCOUNTS.filter(([code, n]) => code !== BANK && isBankCode(code) && !INACTIVE_ACCOUNTS.has(code) &&
+    (plain(n).includes(wanted) || wanted.includes(plain(n))));
+  return hits.length === 1 ? hits[0][0] : BANK;
+}
+
+/** The bank account to save on a voucher: { code } (null means 1010, or a cash voucher), or { error }. */
+function chooseBankAccount(method, requested) {
+  const code = String(requested ?? '').trim();
+  if (!isBankMethod(method) || !code) return { code: null };
+  if (!ACCOUNT_NAMES[code] || !isBankCode(code) || INACTIVE_ACCOUNTS.has(code)) return { error: 'Choose a bank account from the list.' };
+  return { code };
+}
+
 // Accounts a person may choose on a voucher. The control accounts (store payables, rider cash, wallets,
 // clearing) are left out: their balances are proven against their own records, so only those documents post there.
+// Asset accounts added by the owner (banks, equipment) have no such record, so vouchers may use them.
 const typeIs = (...types) => ACCOUNTS.filter(([code, , type]) => types.includes(type) && !INACTIVE_ACCOUNTS.has(code)).map(([code]) => code);
 const VOUCHER_ACCOUNTS = { payment: new Set(), receipt: new Set(), expense: new Set() };
 function rebuildVoucherAccounts() {
+  const added = typeIs('asset').filter((code) => !SYSTEM_CODES.has(code));
   const fill = (set, codes) => { set.clear(); codes.forEach((c) => set.add(c)); };
-  fill(VOUCHER_ACCOUNTS.payment, [...typeIs('expense'), '1300', '1000', '1010']);
-  fill(VOUCHER_ACCOUNTS.receipt, [...typeIs('income', 'expense'), '1300', '1000', '1010']);
+  fill(VOUCHER_ACCOUNTS.payment, [...typeIs('expense'), '1300', '1000', '1010', ...added]);
+  fill(VOUCHER_ACCOUNTS.receipt, [...typeIs('income', 'expense'), '1300', '1000', '1010', ...added]);
   fill(VOUCHER_ACCOUNTS.expense, typeIs('expense'));
 }
 rebuildVoucherAccounts();
@@ -114,6 +145,9 @@ rebuildVoucherAccounts();
 // The account a voucher posts to when nobody chose one. `locked` means nobody can: the party has its own balance.
 function voucherAccount(kind, doc) {
   if (kind === 'expense') return { code: expenseAccount(`${doc.category} ${doc.description}`), locked: false };
+  // The forms send 'bank' as the party type (the voucher keeps 'other'): money moved to or from a bank.
+  if (kind === 'payment' && doc.payee_type === 'bank') return { code: bankAccountFor(doc.payee_name), locked: false };
+  if (kind === 'receipt' && doc.payer_type === 'bank') return { code: bankAccountFor(doc.payer_name), locked: false };
   if (kind === 'receipt') {
     if (doc.payer_type === 'rider' && doc.payer_id) return { code: '1100', locked: true };
     if (doc.payer_type === 'store' && doc.payer_id) return { code: '2000', locked: true };
@@ -134,16 +168,17 @@ const voucherAccountCode = (kind, doc) => {
 
 /** The account to save on a voucher: { code } (null means automatic), or { error } to show the person. */
 function chooseVoucherAccount(kind, doc, requested) {
-  const code = String(requested ?? '').trim();
-  if (!code) return { code: null };
+  const toBank = (kind === 'payment' && doc.payee_type === 'bank') || (kind === 'receipt' && doc.payer_type === 'bank');
   const auto = voucherAccount(kind, doc);
+  // The voucher does not remember that the party was a bank, so its account is always saved.
+  const code = String(requested ?? '').trim() || (toBank ? auto.code : '');
+  if (!code) return { code: null };
   if (auto.locked) {
     if (code === auto.code) return { code: null };
     return { error: `This voucher always posts to ${auto.code} ${ACCOUNT_NAMES[auto.code]}, because that party has its own balance.` };
   }
   if (code !== auto.code && !VOUCHER_ACCOUNTS[kind].has(code)) return { error: 'Choose a ledger account from the list.' };
-  const method = doc.payment_method === 'cheque' ? 'check' : doc.payment_method;
-  if (kind !== 'expense' && code === cashOrBank(method)) {
+  if (kind !== 'expense' && code === moneyAccount(doc.payment_method, doc.bank_account_code)) {
     return { error: `The money already moves through ${code} ${ACCOUNT_NAMES[code]}. Choose the other side of the voucher.` };
   }
   return { code };
@@ -162,9 +197,20 @@ const voucherAccountList = () => ACCOUNTS.filter(([code]) => !INACTIVE_ACCOUNTS.
   payment: VOUCHER_ACCOUNTS.payment.has(code),
   receipt: VOUCHER_ACCOUNTS.receipt.has(code),
   expense: VOUCHER_ACCOUNTS.expense.has(code),
+  bank: isBankCode(code),
 }));
 
-const cashOrBank = (method) => (['bank_transfer', 'check', 'card'].includes(String(method || '').toLowerCase()) ? '1010' : '1000');
+/** What to ask before approving a voucher that names a bank but is booked as income or expense; null when fine. */
+const BANK_NAME = /\bbank\b|easy ?paisa|jazz ?cash/i;
+function bankPartyWarning(kind, voucher, bankNames = []) {
+  const party = String((kind === 'receipt' ? voucher.payer_name : voucher.payee_name) || '').trim();
+  const code = voucherAccountCode(kind, voucher);
+  if (!/^[45]/.test(code)) return null;
+  if (!BANK_NAME.test(party) && !bankNames.some((n) => String(n || '').trim().toLowerCase() === party.toLowerCase())) return null;
+  return `${voucher.voucher_number} names ${party} but is booked as ${code} ${ACCOUNT_NAMES[code] || ''}. If the money only moved ${kind === 'receipt' ? 'from' : 'to'} your bank, press Cancel, then Edit, and choose the bank as the ledger account. Press OK only if it is real ${kind === 'receipt' ? 'income, such as bank profit' : 'expense, such as bank charges'}.`;
+}
+
+const cashOrBank = (method) => moneyAccount(method);
 
 // ---------------------------------------------------------------------------
 // Schema
@@ -214,6 +260,9 @@ async function ensureLedgerSchema(db) {
     'ALTER TABLE gl_accounts ADD COLUMN IF NOT EXISTS description VARCHAR(255) NULL',
     'ALTER TABLE gl_accounts ADD COLUMN IF NOT EXISTS created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP',
     'ALTER TABLE gl_accounts ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP',
+    // Which bank a bank voucher moved money through. Empty means 1010, as before.
+    'ALTER TABLE cash_payment_vouchers ADD COLUMN IF NOT EXISTS bank_account_code VARCHAR(10) NULL DEFAULT NULL',
+    'ALTER TABLE cash_receipt_vouchers ADD COLUMN IF NOT EXISTS bank_account_code VARCHAR(10) NULL DEFAULT NULL',
   ]) await db.query(ddl);
   await db.query(`
     CREATE TABLE IF NOT EXISTS gl_account_changes (
@@ -556,7 +605,7 @@ async function buildDocumentJournals(db) {
   }
 
   const [payments] = await db.query(`
-    SELECT id, voucher_number, payee_type, payee_id, payee_name, purpose, amount, payment_method, branch_id, gl_account_code,
+    SELECT id, voucher_number, payee_type, payee_id, payee_name, purpose, amount, payment_method, branch_id, gl_account_code, bank_account_code,
            DATE_FORMAT(voucher_date, '%Y-%m-%d') AS journal_date
     FROM cash_payment_vouchers WHERE status IN ('approved', 'paid')`);
   for (const v of payments) {
@@ -572,12 +621,12 @@ async function buildDocumentJournals(db) {
     else debit = line(code, cents, null, null, memo);
     journals.push({
       key: `payment_voucher:${v.id}`, branchId: v.branch_id, date: v.journal_date, description: `Payment voucher ${v.voucher_number}`,
-      lines: [debit, line(cashOrBank(v.payment_method), -cents)],
+      lines: [debit, line(moneyAccount(v.payment_method, v.bank_account_code), -cents)],
     });
   }
 
   const [receipts] = await db.query(`
-    SELECT id, voucher_number, payer_type, payer_id, payer_name, amount, payment_method, branch_id, gl_account_code,
+    SELECT id, voucher_number, payer_type, payer_id, payer_name, amount, payment_method, branch_id, gl_account_code, bank_account_code,
            DATE_FORMAT(COALESCE(voucher_date, received_at), '%Y-%m-%d') AS journal_date
     FROM cash_receipt_vouchers WHERE status = 'received'`);
   for (const v of receipts) {
@@ -590,7 +639,7 @@ async function buildDocumentJournals(db) {
     else credit = line(voucherAccountCode('receipt', v), -cents, null, null, v.payer_name);
     journals.push({
       key: `receipt_voucher:${v.id}`, branchId: v.branch_id, date: v.journal_date, description: `Receipt voucher ${v.voucher_number}`,
-      lines: [line(cashOrBank(v.payment_method), cents), credit],
+      lines: [line(moneyAccount(v.payment_method, v.bank_account_code), cents), credit],
     });
   }
 
@@ -801,8 +850,10 @@ async function syncLedger(handle, { dryRun = false } = {}) {
 
       for (const [key, j] of desired) {
         const [sourceType, ...rest] = key.split(':');
+        // Already posted once (changed now, or reversed earlier): posted again as of today, so the
+        // original day is not counted twice.
+        const reposting = maxSeq.has(key);
         const seq = nextSeq(key);
-        const reposting = activeByKey.has(key);
         toInsert.push({
           journalKey: `${key}:${seq}`, sourceType, sourceId: rest.join(':'), seq,
           date: reposting ? today : j.date, description: j.description, fingerprint: j.fingerprint, branchId: j.branchId, lines: j.lines,
@@ -838,6 +889,8 @@ function ensureLedgerSchemaOnce(pool) {
 // Reports call this first so the GL is current. Concurrent callers share one run,
 // and a run that finished within the last minute is reused.
 let lastSync = { at: 0, promise: null };
+// After a correction the next report must not reuse the last minute's run.
+const markLedgerStale = () => { lastSync.at = 0; };
 function syncLedgerIfStale(pool, maxAgeMs = 60 * 1000) {
   if (lastSync.promise) return lastSync.promise;
   if (Date.now() - lastSync.at < maxAgeMs) return Promise.resolve(null);
@@ -1058,7 +1111,14 @@ async function reconciliation(db) {
 
 module.exports = {
   voucherAccount,
+  voucherAccountCode,
   chooseVoucherAccount,
+  chooseBankAccount,
+  bankPartyWarning,
+  moneyAccount,
+  isBankCode,
+  isBankMethod,
+  bankCodes,
   voucherAccountList,
   isJournalAccount,
   ACCOUNTS,
@@ -1074,6 +1134,7 @@ module.exports = {
   buildAllJournals,
   syncLedger,
   syncLedgerIfStale,
+  markLedgerStale,
   trialBalance,
   profitAndLoss,
   balanceSheet,

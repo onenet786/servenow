@@ -7,6 +7,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api_service.dart';
+import 'duty_tracking_service.dart';
 
 class RiderBackgroundTrackingService {
   RiderBackgroundTrackingService._();
@@ -255,6 +256,7 @@ class RiderBackgroundTrackingService {
         heading: motion?.heading,
         speed: motion?.speed,
         accuracy: motion?.accuracy,
+        dutyGps: DutyTrackingService.instance.tracking,
       );
 
       _lastLatitude = latitude;

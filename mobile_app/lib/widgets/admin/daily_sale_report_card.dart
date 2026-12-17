@@ -51,11 +51,6 @@ class DailySaleReportCard extends StatelessWidget {
             header: true,
             child: Text('Daily sale report', style: AppText.title),
           ),
-          const SizedBox(height: 2),
-          Text(
-            'Cash and credit follow each store\'s payment term. Cancelled orders are not counted.',
-            style: AppText.small,
-          ),
           const SizedBox(height: AppSpace.sm),
           _row('Total cash sale', report['cash_sale']),
           _row('Total credit sale', report['credit_sale']),

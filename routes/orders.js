@@ -1,4 +1,5 @@
 const express = require("express");
+const { uniqueLocationPings, summarizeLocationRows } = require("../utils/gpsDistance");
 const axios = require("axios");
 const { body, validationResult } = require("express-validator");
 const {
@@ -1199,75 +1200,6 @@ function compressLocationHistory(rows, maxPoints) {
 
   compressed.push(rows[lastIndex]);
   return compressed;
-}
-
-function calculateLocationDistanceKm(rows) {
-  if (!Array.isArray(rows) || rows.length < 2) return 0;
-
-  const toRadians = (value) => (value * Math.PI) / 180;
-  let previous = null;
-  let meters = 0;
-
-  for (const row of rows) {
-    const latitude = Number.parseFloat(row.latitude);
-    const longitude = Number.parseFloat(row.longitude);
-    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) continue;
-
-    const current = { latitude, longitude };
-    if (previous) {
-      const earthRadiusMeters = 6371000;
-      const dLat = toRadians(current.latitude - previous.latitude);
-      const dLng = toRadians(current.longitude - previous.longitude);
-      const a =
-        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-        Math.cos(toRadians(previous.latitude)) *
-          Math.cos(toRadians(current.latitude)) *
-          Math.sin(dLng / 2) *
-          Math.sin(dLng / 2);
-      const segmentMeters =
-        earthRadiusMeters * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-
-      // Ignore obvious GPS jumps while keeping normal city delivery movement.
-      if (Number.isFinite(segmentMeters) && segmentMeters >= 3 && segmentMeters <= 5000) {
-        meters += segmentMeters;
-      }
-    }
-    previous = current;
-  }
-
-  return Number((meters / 1000).toFixed(3));
-}
-
-// A ping is saved once for every order the rider carries. Keep one copy of
-// each, in time order, so a road is not counted once per order.
-function uniqueLocationPings(rows) {
-  if (!Array.isArray(rows)) return [];
-  const time = (row) => {
-    const value = new Date(row.created_at).getTime();
-    return Number.isFinite(value) ? value : 0;
-  };
-  const sorted = rows
-    .map((row, index) => ({ row, index }))
-    .sort((a, b) => time(a.row) - time(b.row) || a.index - b.index);
-  const seen = new Set();
-  const unique = [];
-  for (const { row } of sorted) {
-    const key = `${time(row)}|${Number.parseFloat(row.latitude)}|${Number.parseFloat(row.longitude)}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    unique.push(row);
-  }
-  return unique;
-}
-
-function summarizeLocationRows(rows) {
-  const safeRows = uniqueLocationPings(rows);
-  return {
-    points: safeRows.length,
-    distance_km: calculateLocationDistanceKm(safeRows),
-    started_at: safeRows[0]?.created_at || null,
-    updated_at: safeRows[safeRows.length - 1]?.created_at || null,
-  };
 }
 
 // Every named store must be in the order's branch.
@@ -3289,6 +3221,17 @@ router.put(
         }
       } catch (e) {
         console.error("Failed to insert rider location log:", e);
+      }
+
+      // Distance on duty for HR. The current app counts it by itself and says so.
+      if (req.body.duty_gps !== true) {
+        require("./hr")
+          .addRiderGps(req.db, riderId, {
+            latitude: Number(latitude),
+            longitude: Number(longitude),
+            accuracy: motion.accuracy ?? null,
+          })
+          .catch((err) => console.error("[hr] rider gps failed:", err.message));
       }
 
       emitRiderLocationUpdate(

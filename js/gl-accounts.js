@@ -63,10 +63,6 @@
         $('coaDescription').value = a.description || '';
         $('coaActive').value = !account || a.is_active ? '1' : '0';
         $('coaActiveGroup').style.display = account && !a.is_system ? '' : 'none';
-        $('coaHint').textContent = account
-            ? (a.is_system ? 'System account: the automatic postings use it, so only the name and note can change.'
-                : (a.lines_used > 0 ? 'This account has entries, so its type is fixed. Switching it off hides it from new vouchers and journals; its history stays.' : ''))
-            : 'The first digit follows the type: 1 asset, 2 liability, 3 equity, 4 income, 5 expense. Added expense and income accounts appear on vouchers; the others on journal vouchers.';
         suggestCode();
         openModal('coaModal');
     }

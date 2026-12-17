@@ -728,24 +728,28 @@ async function loadDashboardMoney(db) {
   const money = (value) => Number(Number(value || 0).toFixed(2));
   await require("../services/ledger").syncLedgerIfStale(db).catch((err) => console.error("Dashboard ledger sync:", err.message));
 
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Karachi" });
+  const monthStart = `${today.slice(0, 7)}-01`;
+  // Approving a voucher posts it to the ledger as paid, so approved and paid are one thing here.
   const [voucherRows] = await db.execute(`
-    SELECT status, COUNT(*) AS n, COALESCE(SUM(amount), 0) AS amount
+    SELECT IF(status = 'paid', 'approved', status) AS status, COUNT(*) AS n, COALESCE(SUM(amount), 0) AS amount, SUM(payment_method = 'cash') AS cash_count
     FROM cash_payment_vouchers
-    GROUP BY status
-  `);
+    WHERE status IN ('draft', 'pending') OR (status IN ('approved', 'paid') AND voucher_date >= ?)
+    GROUP BY 1
+  `, [monthStart]);
   const voucher = (status) => voucherRows.find((row) => row.status === status) || {};
+  // Cash and bank vouchers are two screens: open the one that has them.
+  const voucherTab = (status) => (Number(voucher(status).n) && !Number(voucher(status).cash_count) ? "bank-payment-vouchers" : "payment-vouchers");
   const [[expense]] = await db.execute(`SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS amount FROM admin_expenses WHERE status = 'pending'`);
   const [[balance]] = await db.execute(`
     SELECT
       COALESCE(SUM(CASE WHEN l.account_code = '1000' THEN l.debit - l.credit END), 0) AS cash,
-      COALESCE(SUM(CASE WHEN l.account_code = '1010' THEN l.debit - l.credit END), 0) AS bank,
+      COALESCE(SUM(CASE WHEN l.account_code BETWEEN '1010' AND '1099' THEN l.debit - l.credit END), 0) AS bank,
       COALESCE(SUM(CASE WHEN l.account_code = '1100' THEN l.debit - l.credit END), 0) AS riders,
       COALESCE(SUM(CASE WHEN l.account_code = '2000' THEN l.credit - l.debit END), 0) AS stores
     FROM gl_lines l
-    WHERE l.account_code IN ('1000', '1010', '1100', '2000')
+    WHERE l.account_code IN ('1000', '1100', '2000') OR l.account_code BETWEEN '1010' AND '1099'
   `);
-  const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Karachi" });
-  const monthStart = `${today.slice(0, 7)}-01`;
   const [[sale]] = await db.execute(
     `SELECT COALESCE(SUM(total_amount), 0) AS month_sale FROM orders WHERE status <> 'cancelled' AND created_at >= ?`,
     [monthStart]
@@ -796,6 +800,7 @@ async function loadDashboardMoney(db) {
       draft_count: Number(voucher("draft").n || 0), draft_amount: money(voucher("draft").amount),
       pending_count: Number(voucher("pending").n || 0), pending_amount: money(voucher("pending").amount),
       approved_count: Number(voucher("approved").n || 0), approved_amount: money(voucher("approved").amount),
+      tabs: { draft: voucherTab("draft"), pending: voucherTab("pending"), approved: voucherTab("approved") },
     },
     expenses: { count: Number(expense.n || 0), amount: money(expense.amount) },
     balances: { cash: money(balance.cash), bank: money(balance.bank), riders: money(balance.riders), stores: money(balance.stores) },

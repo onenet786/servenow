@@ -10,8 +10,8 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap">
-    <link rel="stylesheet" href="css/servenow-ui.css?v=18">
-    <link rel="stylesheet" href="css/hr.css?v=4">
+    <link rel="stylesheet" href="css/servenow-ui.css?v=20">
+    <link rel="stylesheet" href="css/hr.css?v=6">
     <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin />
     <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
     <link rel="dns-prefetch" href="https://cdnjs.cloudflare.com" />
@@ -735,7 +735,7 @@
                     <option value="pending">Pending</option>
                     <option value="approved">Approved</option>
                     <option value="paid">Paid</option>
-                    <option value="cancelled">Cancelled</option>
+                    <option value="cancelled">Cancelled / Void</option>
                 </select>
             </div>
             <button class="btn btn-secondary" id="clearPaymentVoucherFiltersBtn">Clear</button>
@@ -774,7 +774,7 @@
                     <option value="pending">Pending</option>
                     <option value="approved">Approved</option>
                     <option value="paid">Paid</option>
-                    <option value="cancelled">Cancelled</option>
+                    <option value="cancelled">Cancelled / Void</option>
                 </select>
             </div>
             <button class="btn btn-secondary" id="clearBankPaymentVoucherFiltersBtn">Clear</button>
@@ -812,7 +812,7 @@
                     <option value="draft">Draft</option>
                     <option value="pending">Pending</option>
                     <option value="received">Received</option>
-                    <option value="cancelled">Cancelled</option>
+                    <option value="cancelled">Cancelled / Void</option>
                 </select>
             </div>
             <button class="btn btn-secondary" id="clearReceiptVoucherFiltersBtn">Clear</button>
@@ -850,7 +850,7 @@
                     <option value="draft">Draft</option>
                     <option value="pending">Pending</option>
                     <option value="received">Received</option>
-                    <option value="cancelled">Cancelled</option>
+                    <option value="cancelled">Cancelled / Void</option>
                 </select>
             </div>
             <button class="btn btn-secondary" id="clearBankReceiptVoucherFiltersBtn">Clear</button>
@@ -887,7 +887,7 @@
                     <option value="">All Status</option>
                     <option value="draft">Draft</option>
                     <option value="posted">Posted</option>
-                    <option value="cancelled">Cancelled</option>
+                    <option value="cancelled">Cancelled / Void</option>
                 </select>
             </div>
             <button class="btn btn-secondary" id="clearJournalVoucherFiltersBtn">Clear</button>
@@ -2210,7 +2210,7 @@
                 <div class="table-container hr-table">
                   <table>
                     <thead>
-                      <tr><th>Employee</th><th>Status</th><th>Check in</th><th>Check out</th><th>Trips and notes</th><th>Actions</th></tr>
+                      <tr><th>Employee</th><th>Status</th><th>Check in</th><th>Check out</th><th>Worked</th><th>GPS</th><th>Trips and notes</th><th>Actions</th></tr>
                     </thead>
                     <tbody id="hrAttendanceBody"></tbody>
                   </table>
@@ -2220,7 +2220,7 @@
                 <div class="table-container hr-table">
                   <table>
                     <thead>
-                      <tr><th>Employee</th><th class="hr-num">Work days</th><th class="hr-num">Present</th><th class="hr-num">Leave</th><th class="hr-num">Absent</th><th class="hr-num">Weekly off</th><th class="hr-num">Late days</th><th class="hr-num">Hours</th><th>Attendance</th></tr>
+                      <tr><th>Employee</th><th class="hr-num">Work days</th><th class="hr-num">Present</th><th class="hr-num">Leave</th><th class="hr-num">Absent</th><th class="hr-num">Weekly off</th><th class="hr-num">Late days</th><th class="hr-num">Worked</th><th class="hr-num">Rest</th><th class="hr-num">Overtime</th><th class="hr-num">GPS</th><th>Attendance</th></tr>
                     </thead>
                     <tbody id="hrMonthBody"></tbody>
                   </table>
@@ -2231,7 +2231,7 @@
                 <div class="table-container hr-table">
                   <table>
                     <thead>
-                      <tr><th>Shift</th><th>Timing</th><th class="hr-num">Hours</th><th class="hr-num">Late after</th><th>Branch</th><th class="hr-num">Employees</th><th>Actions</th></tr>
+                      <tr><th>Shift</th><th>Timing</th><th class="hr-num">Shift hours</th><th class="hr-num">Working hours</th><th class="hr-num">Rest hours</th><th class="hr-num">Late after</th><th class="hr-num">Overtime after</th><th>Branch</th><th class="hr-num">Employees</th><th>Actions</th></tr>
                     </thead>
                     <tbody id="hrShiftBody"></tbody>
                   </table>
@@ -2276,7 +2276,7 @@
               <div class="table-container hr-table">
                 <table>
                   <thead>
-                    <tr><th>Employee</th><th>Days</th><th>Hours</th><th class="hr-num">Salary</th><th class="hr-num">Absence</th><th class="hr-num">Incentive</th><th class="hr-num">Bonus</th><th class="hr-num">Deduction</th><th class="hr-num">Net pay</th><th>Voucher</th></tr>
+                    <tr><th>Employee</th><th>Days</th><th>Hours</th><th class="hr-num">Salary</th><th class="hr-num">Absence</th><th class="hr-num">Overtime</th><th class="hr-num">Incentive</th><th class="hr-num">Bonus</th><th class="hr-num">Deduction</th><th class="hr-num">Net pay</th><th>Voucher</th></tr>
                   </thead>
                   <tbody id="hrPayrollBody"></tbody>
                   <tfoot id="hrPayrollFoot"></tfoot>
@@ -2384,7 +2384,6 @@
           <div class="coa-head">
             <div>
               <h2>Chart of Accounts</h2>
-              <p class="text-muted">Every account the books can post to. System accounts are used by the automatic postings; added accounts are yours. Changes are listed in Reports Centre, Change Log.</p>
             </div>
             <button type="button" class="btn btn-primary" id="coaNewBtn" style="display:none"><i class="fas fa-plus"></i> New Account</button>
           </div>
@@ -2403,7 +2402,6 @@
 
         <div id="general-ledger" class="tab-content">
           <h2>General Ledger</h2>
-          <p class="text-muted">Double-entry books posted from orders, rider cash, settlements, vouchers and expenses. Revenue is recognised on delivery.</p>
           <div class="filter-controls">
             <div class="filter-group">
               <label for="glReportType">Report</label>
@@ -2416,7 +2414,7 @@
               </select>
             </div>
             <div class="filter-group" id="glFromGroup">
-              <label for="glFrom">From</label>
+              <label for="glFrom">From (optional)</label>
               <input type="date" id="glFrom" class="form-control" />
             </div>
             <div class="filter-group" id="glToGroup">
@@ -4255,7 +4253,6 @@
                 <div id="urGroupList" class="ur-group-list"></div>
                 <div class="ur-card">
                   <h4><i class="fas fa-lock"></i> Admin only</h4>
-                  <p class="ur-note">These are never given to a group:</p>
                   <ul id="urAdminOnly" class="ur-admin-only"></ul>
                 </div>
               </aside>
@@ -4299,7 +4296,6 @@
 
           <div class="ur-view" data-view="staff" style="display: none">
             <div class="ur-card">
-              <p class="ur-note">Changing a group takes effect straight away and replaces that person's rights. Moving someone to "No group" removes all their rights. Anyone marked "Not from a group" should be moved into one.</p>
               <div class="table-container">
                 <table class="ur-table">
                   <thead><tr><th>Staff member</th><th>Status</th><th>Rights</th><th>Group</th></tr></thead>
@@ -4311,7 +4307,6 @@
 
           <div class="ur-view" data-view="log" style="display: none">
             <div class="ur-card">
-              <p class="ur-note">The latest 300 changes. This log cannot be edited.</p>
               <div class="table-container">
                 <table class="ur-table">
                   <thead><tr><th>When</th><th>By</th><th>Change</th><th>Added</th><th>Removed</th></tr></thead>
@@ -5657,19 +5652,20 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.31/jspdf.plugin.autotable.min.js"></script>
     <script src="js/notifications.js?v=8" defer></script>
-    <script src="js/financial_helpers.js?v=4" defer></script>
-    <script src="js/financial.js?v=29" defer></script>
-    <script src="js/store-payments.js?v=2" defer></script>
-    <script src="js/reports-centre.js?v=4" defer></script>
+    <script src="js/financial_helpers.js?v=7" defer></script>
+    <script src="js/voucher-corrections.js?v=1" defer></script>
+    <script src="js/financial.js?v=34" defer></script>
+    <script src="js/store-payments.js?v=4" defer></script>
+    <script src="js/reports-centre.js?v=6" defer></script>
     <script src="js/face.js?v=1" defer></script>
-    <script src="js/dashboard.js?v=3" defer></script>
-    <script src="js/hr.js?v=13" defer></script>
-    <script src="js/gl-accounts.js?v=2" defer></script>
+    <script src="js/dashboard.js?v=4" defer></script>
+    <script src="js/hr.js?v=15" defer></script>
+    <script src="js/gl-accounts.js?v=3" defer></script>
     <script src="js/user-rights.js?v=2" defer></script>
-    <script src="js/admin.js?v=66" defer></script>
+    <script src="js/admin.js?v=67" defer></script>
     <script src="js/branch-admin.js?v=8" defer></script>
     <script src="js/inventory-report.js?v=14" defer></script>
-    <script src="js/report-tools.js?v=6" defer></script>
+    <script src="js/report-tools.js?v=7" defer></script>
     <script>
       const hamburgerMenu = document.getElementById("hamburgerMenu");
       const appSidebar = document.getElementById("appSidebar");
@@ -5756,7 +5752,6 @@
           <div class="form-group">
             <label>Ledger Account</label>
             <select id="paymentGlAccount" class="form-control"></select>
-            <small id="paymentGlHint" style="display: block; margin-top: 4px; color: #6b7280; font-size: 12px;"></small>
           </div>
           <div class="form-group">
             <label>Payment Method</label>
@@ -5765,6 +5760,10 @@
               <option value="cheque">Cheque</option>
               <option value="bank_transfer">Bank Transfer</option>
             </select>
+          </div>
+          <div class="form-group" id="paymentBankGroup" style="display: none;">
+            <label for="paymentBankAccount">Paid from bank</label>
+            <select id="paymentBankAccount" name="bankAccount" class="form-control"></select>
           </div>
           <div class="form-group" id="paymentChequeContainerPV" style="display: none;">
             <label>Cheque Number</label>
@@ -5838,7 +5837,6 @@
           <div class="form-group">
             <label>Ledger Account</label>
             <select id="receiptGlAccount" class="form-control"></select>
-            <small id="receiptGlHint" style="display: block; margin-top: 4px; color: #6b7280; font-size: 12px;"></small>
           </div>
           <div class="form-group">
             <label>Payment Method</label>
@@ -5847,6 +5845,10 @@
               <option value="cheque">Cheque</option>
               <option value="bank_transfer">Bank Transfer</option>
             </select>
+          </div>
+          <div class="form-group" id="receiptBankGroup" style="display: none;">
+            <label for="receiptBankAccount">Received into bank</label>
+            <select id="receiptBankAccount" name="bankAccount" class="form-control"></select>
           </div>
           <div class="form-group" id="paymentChequeContainerRV" style="display: none;">
             <label>Cheque Number</label>
@@ -6614,10 +6616,6 @@
               <input type="date" id="reportPeriodTo" name="periodTo" />
             </div>
           </div>
-          <div class="generate-report-note">
-            <i class="fas fa-eye"></i>
-            <span>Reports open as a preview first so totals can be checked before saving.</span>
-          </div>
           <div class="form-actions generate-report-actions">
             <button
               type="button"
@@ -6672,7 +6670,6 @@
           <div class="form-group"><label for="coaName">Name</label><input type="text" id="coaName" class="form-control" maxlength="100" required /></div>
           <div class="form-group"><label for="coaDescription">Note (optional)</label><input type="text" id="coaDescription" class="form-control" maxlength="255" /></div>
           <div class="form-group" id="coaActiveGroup"><label for="coaActive">Status</label><select id="coaActive" class="form-control"><option value="1">On</option><option value="0">Off: hidden from new vouchers and journals</option></select></div>
-          <p class="text-muted" id="coaHint"></p>
           <div class="form-actions">
             <button type="button" class="btn btn-secondary" id="coaCancel">Cancel</button>
             <button type="submit" class="btn btn-primary">Save</button>
@@ -6693,9 +6690,10 @@
           <div class="form-group hr-pay-only"><label>Monthly salary (Rs)</label><input type="number" id="hrEmployeeSalary" class="form-control" min="0" step="1" /></div>
           <div class="form-group"><label>Weekly off day</label><select id="hrEmployeeOff" class="form-control"></select></div>
           <div class="form-group"><label>Shift</label><select id="hrEmployeeShift" class="form-control"></select>
-            <small class="hr-hint">Shifts are added under HR &rarr; Attendance &rarr; Shifts. <a href="#" id="hrGoShifts" data-right="menu_hr_attendance">Add a shift</a></small></div>
+            <small class="hr-hint"><a href="#" id="hrGoShifts" data-right="menu_hr_attendance">Add a shift</a></small></div>
+          <div class="form-group hr-pay-only" id="hrOvertimeGroup"><label for="hrEmployeeOvertime">Overtime pay</label><select id="hrEmployeeOvertime" class="form-control"><option value="salary">Hourly rate from salary</option><option value="salary15">1.5 times the hourly rate</option><option value="salary2">Double the hourly rate</option><option value="fixed">Fixed rate per hour</option><option value="none">Not paid</option></select></div>
+          <div class="form-group hr-pay-only" id="hrOvertimeRateGroup"><label for="hrEmployeeOvertimeRate">Overtime rate per hour (Rs)</label><input type="number" id="hrEmployeeOvertimeRate" class="form-control" min="0" step="any" /></div>
           <div class="form-group hr-pay-only" id="hrIncentiveGroup"><label>Incentives this person can earn</label>
-            <small class="hr-hint">Add as many as apply. Each is checked on its own every month, and all that are earned are paid together.</small>
             <div id="hrIncentiveList" class="hr-incentive-list"></div>
             <button type="button" class="btn btn-secondary" id="hrAddIncentive"><i class="fas fa-plus"></i> Add incentive</button>
           </div>
@@ -6717,8 +6715,9 @@
           <div class="form-group"><label>Shift name</label><input type="text" id="hrShiftName" class="form-control" maxlength="60" placeholder="Morning" required /></div>
           <div class="form-group"><label>Start time</label><input type="time" id="hrShiftStart" class="form-control" required /></div>
           <div class="form-group"><label>End time</label><input type="time" id="hrShiftEnd" class="form-control" required /></div>
-          <p class="hr-sub">An end time before the start time means the shift runs past midnight.</p>
+          <div class="form-group"><label for="hrShiftWork">Working hours (without rest)</label><input type="number" id="hrShiftWork" class="form-control" min="0.5" max="24" step="any" placeholder="Whole shift" /></div>
           <div class="form-group"><label>Late after (grace minutes)</label><input type="number" id="hrShiftGrace" class="form-control" min="0" max="120" step="1" value="10" /></div>
+          <div class="form-group"><label for="hrShiftOvertime">Overtime after (minutes past shift end)</label><input type="number" id="hrShiftOvertime" class="form-control" min="0" max="240" step="1" value="30" /></div>
           <div class="form-actions">
             <button type="button" class="btn btn-secondary" onclick="closeModal('hrShiftModal')">Cancel</button>
             <button type="submit" class="btn btn-primary">Save</button>
@@ -6769,6 +6768,7 @@
           <p id="hrCorrectName"></p>
           <input type="hidden" id="hrCorrectEmployee" />
           <div class="form-group"><label>Status</label><select id="hrCorrectStatus" class="form-control"><option value="present">Present</option><option value="leave">Leave (paid)</option><option value="absent">Absent</option><option value="reopen">Reopen today (Going Home pressed by mistake)</option></select></div>
+          <div class="form-group" id="hrCorrectOvertimeGroup"><label for="hrCorrectOvertime">Overtime (minutes)</label><input type="number" id="hrCorrectOvertime" class="form-control" min="0" max="720" step="1" placeholder="From check out" /></div>
           <div class="form-group"><label>Reason</label><input type="text" id="hrCorrectNote" class="form-control" maxlength="200" required /></div>
           <div class="form-actions">
             <button type="button" class="btn btn-secondary" onclick="closeModal('hrCorrectModal')">Cancel</button>
@@ -6787,6 +6787,21 @@
         <p id="hrFaceStatus" style="margin: 12px 0 0; font-weight: 600;"></p>
         <div class="form-actions">
           <button type="button" class="btn btn-secondary" id="hrFaceCancel">Cancel</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="hrGpsModal" class="modal persistent-modal">
+      <div class="modal-content" style="max-width: 640px;">
+        <div class="modal-header"><h2 id="hrGpsTitle">GPS distance</h2><strong id="hrGpsTotal" class="hr-gps-total"></strong></div>
+        <div class="table-container hr-table hr-gps-days">
+          <table>
+            <thead><tr><th>Day</th><th>Check in</th><th>Day close</th><th class="hr-num">GPS</th><th></th></tr></thead>
+            <tbody id="hrGpsBody"></tbody>
+          </table>
+        </div>
+        <div class="form-actions">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('hrGpsModal')">Close</button>
         </div>
       </div>
     </div>
@@ -6845,7 +6860,6 @@
           <div class="form-group">
             <label>Ledger Account</label>
             <select id="expenseGlAccount" class="form-control"></select>
-            <small id="expenseGlHint" style="display: block; margin-top: 4px; color: #6b7280; font-size: 12px;"></small>
           </div>
           <div class="form-group">
             <label>Payment Method</label>

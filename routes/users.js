@@ -326,12 +326,12 @@ router.put('/:id', authenticateToken, requireAdmin, [
         }
         const existingUser = existingUsers[0];
 
-        // The owner account manages branches, so only the owner may change it: otherwise any
+        // The owner accounts manage branches and void vouchers, so only an owner may change one: otherwise any
         // admin could reset its password or take over its email and with it branch management.
         const [callerRows] = await req.db.execute('SELECT email FROM users WHERE id = ? LIMIT 1', [req.user.id]);
         const callerIsOwner = callerRows.length > 0 && isOwnerEmail(callerRows[0].email);
         if (!callerIsOwner && (isOwnerEmail(existingUser.email) || (email !== undefined && isOwnerEmail(normalizedEmail)))) {
-            return res.status(403).json({ success: false, message: 'This account can only be changed by itself' });
+            return res.status(403).json({ success: false, message: 'This account can only be changed by an owner account' });
         }
         if (isOwnerEmail(existingUser.email) && (req.body.branch_id || (user_type !== undefined && user_type !== 'admin') || is_active === false || (email !== undefined && !isOwnerEmail(normalizedEmail)))) {
             return res.status(400).json({ success: false, message: 'The owner account must stay an active head-office admin with this email' });
