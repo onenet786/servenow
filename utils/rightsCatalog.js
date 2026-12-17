@@ -93,6 +93,7 @@ const RIGHTS = [
   R('report_centre_store_payment_register', 'Stores: Store Payment Register', 'Reports: Reports Centre', 'medium'),
   R('report_centre_pickup_payments', 'Stores: Pickup Payments', 'Reports: Reports Centre', 'medium'),
   R('report_centre_cash_store_check', 'Stores: Cash Store Check', 'Reports: Reports Centre', 'medium'),
+  R('report_centre_cash_only_profit', 'Stores: Cash Only Profit Check', 'Reports: Reports Centre', 'high', 'Shows cost prices and profit of every Cash Only product'),
   R('report_centre_day_book', 'Accounts: Day Book (Cash In / Cash Out)', 'Reports: Reports Centre', 'high'),
   R('report_centre_daybook', 'Accounts: Purchase Daybook', 'Reports: Reports Centre', 'high'),
   R('report_centre_daily_cash_book', 'Accounts: Daily Cash Book', 'Reports: Reports Centre', 'high'),

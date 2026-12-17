@@ -35,6 +35,7 @@ const {
   applyCampaignToCartLine,
 } = require("../utils/offerCampaigns");
 const { checkProductTimeAvailability } = require("../utils/timeAvailability");
+const { marginForStore, tooLow, refusal } = require("../utils/margin");
 const cache = require("../utils/cache");
 
 const router = express.Router();
@@ -2702,6 +2703,7 @@ router.post(
       }
 
       let productId = null;
+      let savedProduct = null;
       const normalizedItemName = isParcelDelivery
         ? "Parcel / Item Delivery"
         : String(item_name || "").trim();
@@ -2720,7 +2722,8 @@ router.post(
             message: "Selected product does not belong to this store",
           });
         }
-        productId = pickedProducts[0].id;
+        savedProduct = pickedProducts[0];
+        productId = savedProduct.id;
       }
 
       if (!productId && normalizedItemName) {
@@ -2735,9 +2738,24 @@ router.post(
         );
 
         if (existingProducts.length > 0) {
-          productId = existingProducts[0].id;
+          savedProduct = existingProducts[0];
+          productId = savedProduct.id;
         }
       }
+
+      // Cash Only stores with a minimum margin: a typed price must meet it, and so must the product
+      // this order would create. The saved price of a saved product is always accepted.
+      const minMargin = isParcelDelivery ? 0 : await marginForStore(req.db, storeId);
+      if (minMargin > 0 && (savedProduct || save_for_future)) {
+        const savedCost = savedProduct && savedProduct.cost_price !== null ? savedProduct.cost_price : unitPrice;
+        const refused = tooLow(
+          [{ price: roundAmount(unitPrice), cost: roundAmount(costPrice !== null ? costPrice : savedCost) }],
+          minMargin,
+          savedProduct ? [{ price: savedProduct.price, cost_price: savedCost }] : [],
+        );
+        if (refused.length) return res.status(400).json(refusal(refused, minMargin));
+      }
+
       if (!productId && (save_for_future || isParcelDelivery)) {
         let finalCategoryId = null;
         const categoryIdNumber = parseInt(String(category_id || ""), 10);

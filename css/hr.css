@@ -188,3 +188,20 @@
   #hrGpsModal th { white-space: normal; letter-spacing: 0; font-size: 11px; vertical-align: bottom; }
   #hrGpsModal td .btn { padding: 6px !important; font-size: 12px; min-width: 0; margin: 0; }
 }
+
+/* Profit Margin page */
+.pm-view { display: flex; flex-direction: column; gap: 18px; }
+.pm-view[hidden] { display: none; }
+.hr-page .hr-head .pm-common label { margin: 0; font-size: 14px; font-weight: 600; color: #fff !important; }
+.pm-percent, .pm-own { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
+.hr-page .pm-percent input { width: 92px; height: 40px; margin: 0; border-radius: 10px; font-weight: 700; text-align: right; background: #fff; color: #111827; }
+.hr-page .hr-table .pm-own input.form-control { flex: none; width: 112px !important; min-width: 0 !important; max-width: none; height: 34px; margin: 0; padding: 0 8px; border-radius: 8px; font-size: 13px; text-align: right; }
+.hr-page .hr-table .pm-own .btn-small { margin: 0; min-height: 34px; padding: 5px 12px; border-radius: 8px; font-size: 12px; font-weight: 600; box-shadow: none; }
+.pm-offer { color: #b45309; font-size: 12.5px; }
+.pm-history { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 560px), 1fr)); gap: 18px; align-items: start; }
+#profit-margin .pm-name b { white-space: normal; }
+#profit-margin .pm-history table { min-width: 440px !important; }
+#pmReviewView th:has(#pmTickAll) { width: 48px; }
+#profit-margin .pm-up { color: #15803d; }
+#profit-margin .pm-store td { font-weight: 700; background: var(--sn-surface-2, #f9fafb); }
+#profit-margin input[type="checkbox"] { width: 17px; height: 17px; margin: 0; vertical-align: middle; accent-color: #15803d; }

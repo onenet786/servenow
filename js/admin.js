@@ -2859,6 +2859,9 @@ function switchTab(tabName) {
         case 'gl-accounts':
             if (typeof window.loadGlAccounts === 'function') window.loadGlAccounts();
             break;
+        case 'profit-margin':
+            if (typeof loadProfitMargin === 'function') loadProfitMargin();
+            break;
         case 'store-payments':
             if (typeof loadStorePaymentsReport === 'function') loadStorePaymentsReport();
             break;
@@ -4797,7 +4800,8 @@ async function saveOfferCampaign() {
             showError('Save Failed', data.message || 'Failed to save campaign');
             return;
         }
-        showSuccess('Saved', isEdit ? 'Campaign updated successfully' : 'Campaign created successfully');
+        if (data.warning) showWarning('Saved, below the minimum margin', data.warning, 8000);
+        else showSuccess('Saved', isEdit ? 'Campaign updated successfully' : 'Campaign created successfully');
         resetOfferCampaignForm();
         await loadOfferCampaignProducts(storeId);
         await loadStoreOfferCampaigns();
@@ -8850,9 +8854,11 @@ async function populateStoreCategorySelect(selectedId = null) {
 function setProductStoreTerms(stores) {
     AppState.productStoreTermsById = {};
     AppState.productStoreDiscountById = {};
+    AppState.productStoreMinMarginById = {};
     (stores || []).forEach(s => {
         if (s && s.id !== undefined && s.id !== null) {
             AppState.productStoreTermsById[String(s.id)] = s.payment_term || '';
+            AppState.productStoreMinMarginById[String(s.id)] = Number(s.min_margin_percent || 0);
             const enabled = Number(s.store_discount_apply_all_products || 0) === 1;
             const percent = parseFloat(String(s.store_discount_percent ?? '').trim());
             AppState.productStoreDiscountById[String(s.id)] = {
@@ -8861,6 +8867,60 @@ function setProductStoreTerms(stores) {
             };
         }
     });
+}
+
+// Minimum margins just saved on the Profit Margin page, for product forms opened after it.
+window.setProductStoreMinimums = (stores) => {
+    const known = AppState.productStoreMinMarginById || (AppState.productStoreMinMarginById = {});
+    stores.forEach((s) => { known[String(s.id)] = Number(s.percent || 0); });
+};
+
+// Minimum margin (percent of the sale price) of the store chosen in the product form, 0 for none.
+function productMinMargin() {
+    const storeId = String(document.getElementById('productStore')?.value || '');
+    return Number((AppState.productStoreMinMarginById || {})[storeId] || 0);
+}
+
+// Same rule as the server (utils/margin.js roundAutoCost): a cost worked out from a profit that is
+// enough must not be rounded up into one that is not.
+function roundProductCost(price, rawCost) {
+    const rounded = roundToNearest10(rawCost);
+    const min = productMinMargin();
+    const enough = (p, c) => p - c >= (p * min) / 100 - 0.005;
+    if (min > 0 && !enough(price, rounded) && enough(price, rawCost)) {
+        return Math.floor(((price * (100 - min)) / 100 + 1e-6) / 5) * 5;
+    }
+    return rounded;
+}
+
+// A new product of a store with a minimum starts at that margin. Once someone types a profit it is
+// theirs; until then it follows the chosen store.
+function prefillMinMargin() {
+    const typeEl = document.getElementById('productProfitType');
+    const valueEl = document.getElementById('productProfitValue');
+    if (!typeEl || !valueEl || AppState.editing?.productId) return;
+    const min = productMinMargin();
+    if (valueEl.dataset.minMargin) {
+        valueEl.value = '';
+        typeEl.value = 'amount';
+        delete valueEl.dataset.minMargin;
+    }
+    if (min > 0 && !String(valueEl.value).trim()) {
+        typeEl.value = 'percent';
+        valueEl.value = String(min);
+        valueEl.dataset.minMargin = '1';
+    }
+}
+
+// Everything in the product form that decides a price or a cost, to tell whether an edit touched any.
+function productPricingState() {
+    const value = (id) => String(document.getElementById(id)?.value || '');
+    const ticked = (id) => !!document.getElementById(id)?.checked;
+    return JSON.stringify([
+        ...['productStore', 'productPrice', 'productCostPrice', 'productProfitType', 'productProfitValue', 'productUnit', 'productSize'].map(value),
+        ...['productHasSizePrices', 'productManualCost', 'productManualVariantCost'].map(ticked),
+        ...Array.from(document.querySelectorAll('#productSizePricesBody input, #productSizePricesBody select')).map((el) => el.value),
+    ]);
 }
 
 function isDiscountPaymentTerm(term) {
@@ -9446,7 +9506,7 @@ function updateVariantCostInputsReadonly() {
     });
 }
 
-function recalcProductCost() {
+function recalcProductCost(event) {
     const priceEl = document.getElementById('productPrice');
     const costEl = document.getElementById('productCostPrice');
     const storeEl = document.getElementById('productStore');
@@ -9483,7 +9543,7 @@ function recalcProductCost() {
     if (profitRow) profitRow.style.display = hasProfit ? '' : 'none';
 
     const rawPrice = String(priceEl.value || '').trim();
-    const price = rawPrice.length ? parseFloat(rawPrice) : NaN;
+    let price = rawPrice.length ? parseFloat(rawPrice) : NaN;
     if (!Number.isFinite(price) || price < 0) {
         return;
     }
@@ -9496,6 +9556,11 @@ function recalcProductCost() {
         return;
     }
 
+    // Not while the price is being typed: rounding the first digit would make it 0.
+    if (event?.type !== 'input' && isCashOnlyPaymentTerm(term) && String(profitTypeEl?.value || 'amount').toLowerCase() === 'percent') {
+        price = roundToNearest10(price);
+        priceEl.value = String(price);
+    }
     let cost = price;
     if (hasDiscount) {
         if (enforcedStoreDiscount) {
@@ -9550,10 +9615,7 @@ function recalcProductCost() {
     }
 
     if (!Number.isFinite(cost) || cost < 0) cost = 0;
-    cost = roundToNearest10(cost);
-    if (isCashOnlyPaymentTerm(term) && String(profitTypeEl?.value || 'amount').toLowerCase() === 'percent') {
-        priceEl.value = String(roundToNearest10(price));
-    }
+    cost = roundProductCost(price, cost);
     costEl.readOnly = true;
     costEl.style.backgroundColor = '#f1f5f9';
     costEl.value = (Math.round(cost * 100) / 100).toFixed(2);
@@ -9590,7 +9652,7 @@ function computeCostForPrice(price) {
         }
     }
     if (!Number.isFinite(cost) || cost < 0) cost = 0;
-    cost = roundToNearest10(cost);
+    cost = roundProductCost(Number(price), cost);
     return Math.round(cost * 100) / 100;
 }
 
@@ -9619,6 +9681,13 @@ function bindProductPriceCalc() {
     const formEl = document.getElementById('addProductForm');
     if (!formEl || formEl.dataset.boundPriceCalc) return;
     formEl.dataset.boundPriceCalc = '1';
+    // Before the cost is worked out, so that it uses the profit filled in here.
+    document.getElementById('productStore')?.addEventListener('change', prefillMinMargin);
+    ['productProfitType', 'productProfitValue'].forEach((id) => {
+        ['input', 'change'].forEach((type) => document.getElementById(id)?.addEventListener(type, () => {
+            delete document.getElementById('productProfitValue').dataset.minMargin;
+        }));
+    });
     ['productStore', 'productPrice', 'productDiscountType', 'productDiscountValue', 'productProfitType', 'productProfitValue', 'productManualCost', 'productManualVariantCost'].forEach(id => {
         const el = document.getElementById(id);
         if (!el) return;
@@ -10156,6 +10225,7 @@ async function showAddProductModal() {
             const availToEl = document.getElementById('productAvailableTo');
             if (availFromEl) availFromEl.value = '';
             if (availToEl) availToEl.value = '';
+            prefillMinMargin();
             recalcProductCost();
             updateVariantCostInputsReadonly();
         } catch (e) {}
@@ -10292,6 +10362,11 @@ async function saveProduct() {
         productData.profit_type = String(formData.get('profit_type') || 'amount').trim().toLowerCase() === 'percent' ? 'percent' : 'amount';
         productData.profit_value = parseFloat(profitValueRaw);
     }
+    // Only the name, stock, picture or times changed: leave the saved price and cost as they are.
+    if (AppState.editing.productId && productMinMargin() > 0 && AppState.editing.productPricing === productPricingState()) {
+        ['price', 'cost_price', 'size_variants', 'manual_cost_override', 'manual_variant_cost_override', 'profit_type', 'profit_value']
+            .forEach((key) => { delete productData[key]; });
+    }
     if (isManualCostMode() && Number.isFinite(finalCostVal) && Number.isFinite(effectivePriceVal) && finalCostVal > effectivePriceVal) {
         const proceed = confirm('Cost Price is greater than Sale Price. This can create negative margin in financial reports. Do you want to continue?');
         if (!proceed) return;
@@ -10363,9 +10438,10 @@ async function saveProduct() {
             AppState.editing.productId = null;
             AppState.editing.productStoreId = null;
             loadProducts();
+            document.dispatchEvent(new CustomEvent('product-saved'));
         } else {
             const msg = data.message || (data.errors ? data.errors.map(e => e.msg).join(', ') : 'Failed to create product');
-            showError('Error', msg);
+            showError('Error', msg, data.code === 'MARGIN_TOO_LOW' ? 8000 : 4000);
         }
     } catch (error) {
         console.error('Error creating product:', error);
@@ -10675,6 +10751,7 @@ async function editProduct(productId) {
             }
         }
 
+        AppState.editing.productPricing = productPricingState();
         // Show modal
         try {
             const modal = document.getElementById('addProductModal');
@@ -12747,7 +12824,7 @@ async function applyRoleRestrictions() {
             
             const SALE_REPORT_RIGHT_KEYS = ['sale_report_order_wise', 'sale_report_store', 'sale_report_manual', 'sale_report_store_products', 'sale_report_combined_products', 'sale_report_with_delivery', 'sale_report_cash_credit', 'sale_report_cash_credit_type', 'sale_report_customers'];
             const FINANCIAL_REPORT_RIGHT_KEYS = ['menu_report_financial', 'report_daily_summary', 'report_weekly_summary', 'report_monthly_summary', 'report_order_summary', 'report_store_settlement', 'report_store_financials', 'report_rider_cash', 'report_rider_fuel', 'report_delivery_charges', 'report_expense', 'report_general_voucher', 'report_transactions_summary', 'report_comprehensive_cash', 'report_custom'];
-            const REPORTS_CENTRE_RIGHT_KEYS = ['report_centre_rider_cash_position', 'report_centre_hand_in_tracker', 'report_centre_rider_daily_tally', 'report_centre_fuel_vs_distance', 'report_centre_payables_ageing', 'report_centre_store_payment_register', 'report_centre_pickup_payments', 'report_centre_cash_store_check', 'report_centre_day_book', 'report_centre_daybook', 'report_centre_daily_cash_book', 'report_centre_suspense_review', 'report_centre_monthly_profit_loss', 'report_centre_expenses_by_category', 'report_centre_exceptions', 'report_centre_change_log', 'report_centre_sales_by_store', 'report_centre_sales_by_day', 'report_centre_sales_by_hour', 'report_centre_sales_by_payment'];
+            const REPORTS_CENTRE_RIGHT_KEYS = ['report_centre_rider_cash_position', 'report_centre_hand_in_tracker', 'report_centre_rider_daily_tally', 'report_centre_fuel_vs_distance', 'report_centre_payables_ageing', 'report_centre_store_payment_register', 'report_centre_pickup_payments', 'report_centre_cash_store_check', 'report_centre_cash_only_profit', 'report_centre_day_book', 'report_centre_daybook', 'report_centre_daily_cash_book', 'report_centre_suspense_review', 'report_centre_monthly_profit_loss', 'report_centre_expenses_by_category', 'report_centre_exceptions', 'report_centre_change_log', 'report_centre_sales_by_store', 'report_centre_sales_by_day', 'report_centre_sales_by_hour', 'report_centre_sales_by_payment'];
             const tabRules = [
                 { perms: ['menu_dashboard'], tabs: ['dashboard'] },
                 { perms: ['menu_orders'], tabs: ['orders'] },

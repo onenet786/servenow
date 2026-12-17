@@ -23,7 +23,8 @@ test('every sidebar menu and sub-menu is covered by a right in the catalog', () 
   const rules = js.slice(js.indexOf('const SALE_REPORT_RIGHT_KEYS'), js.indexOf('// Hide everything first'));
   const ruled = new Set([...rules.matchAll(/tabs: \[([^\]]+)\]/g)].flatMap((m) => [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1])));
   for (const tab of tabs) {
-    if (tab === 'user-rights') continue; // owner account only
+    // Head office admins only: no right can give these to a standard user.
+    if (['user-rights', 'profit-margin'].includes(tab)) continue;
     assert.ok(ruled.has(tab), `menu ${tab} has no right`);
   }
   for (const key of [...rules.matchAll(/'((?:menu|report|sale_report|action|approve)_[a-z_]+)'/g)].map((m) => m[1])) {

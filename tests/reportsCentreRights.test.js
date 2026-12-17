@@ -21,12 +21,16 @@ const staffDb = (held, extra = () => undefined) => fakeDb((q, p) => {
 });
 const get = (held, url) => request(financial, '/api/financial', staffDb(held).db, { path: `/api/financial/${url}`, user: staff });
 
+// Reports made after the group rights were split: nobody gets them until an admin ticks them.
+const ADDED_LATER = ['cash-only-profit'];
+
 test('every Reports Centre report has its own right, and holders of the group right keep them all', () => {
   assert.deepEqual([...CENTRE_RIGHTS].sort(), REPORTS.map((r) => centreRight(r.key)).sort());
   for (const report of REPORTS) {
     const right = RIGHTS.find((r) => r.key === centreRight(report.key));
     assert.ok(right.label.startsWith(`${report.group}: `), report.key);
     const split = SPLITS.find((s) => s.add.includes(right.key));
+    if (ADDED_LATER.includes(report.key)) { assert.equal(split, undefined, `${report.key} must be given by hand`); continue; }
     assert.deepEqual(split.from, [`report_centre_${report.group.toLowerCase()}`]);
     assert.ok(!isRight(split.from[0]), 'the group right itself is gone');
   }

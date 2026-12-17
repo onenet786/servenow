@@ -5,6 +5,16 @@ import '../providers/auth_provider.dart';
 import '../services/api_service.dart';
 import '../widgets/staff/staff_ui.dart';
 
+/// The price this account edits. In a Cash Only store with a minimum margin the
+/// owner sets the shop's own price (`shop_price`) and the server adds the margin.
+dynamic editablePrice(dynamic item) => item['shop_price'] ?? item['price'];
+
+bool hasShopPrice(dynamic product) =>
+    product['shop_price'] != null ||
+    (product['size_variants'] as List<dynamic>? ?? []).any(
+      (v) => v['shop_price'] != null,
+    );
+
 class ManageProductsScreen extends StatefulWidget {
   const ManageProductsScreen({super.key});
 
@@ -346,7 +356,7 @@ class _ManageProductsScreenState extends State<ManageProductsScreen> {
 
     double? minVariant;
     for (final v in variants) {
-      final p = Fmt.toDouble(v['price']);
+      final p = Fmt.toDouble(editablePrice(v));
       if (minVariant == null || p < minVariant) minVariant = p;
     }
 
@@ -358,15 +368,13 @@ class _ManageProductsScreenState extends State<ManageProductsScreen> {
 
     final Widget priceLine;
     if (variants.isEmpty) {
-      priceLine = PriceText(product['price']);
+      priceLine = PriceText(editablePrice(product));
     } else if (variants.length == 1) {
       priceLine = Text(
         [
           Fmt.money(minVariant ?? 0),
           Fmt.unit(
-            (variants.first['size_label'] ??
-                    variants.first['unit_name'] ??
-                    '')
+            (variants.first['size_label'] ?? variants.first['unit_name'] ?? '')
                 .toString(),
           ),
         ].where((t) => t.isNotEmpty).join(' · '),
@@ -419,6 +427,8 @@ class _ManageProductsScreenState extends State<ManageProductsScreen> {
                     ),
                   ),
                   const SizedBox(height: AppSpace.xs),
+                  if (hasShopPrice(product))
+                    Text('Your price', style: AppText.caption),
                   // Price and its edit action share one row.
                   Row(
                     children: [
@@ -459,7 +469,7 @@ class _ManageProductsScreenState extends State<ManageProductsScreen> {
                   borderRadius: AppRadius.pillAll,
                 ),
                 child: Text(
-                  '${label.isEmpty ? 'Size' : label} · ${Fmt.money(v['price'])}',
+                  '${label.isEmpty ? 'Size' : label} · ${Fmt.money(editablePrice(v))}',
                   style: AppText.label.copyWith(fontFeatures: AppText.tabular),
                 ),
               );
@@ -485,16 +495,18 @@ class _ManageProductsScreenState extends State<ManageProductsScreen> {
 
   void _openEditPriceSheet(dynamic product) {
     final TextEditingController basePriceCtrl = TextEditingController(
-      text: (product['price']?.toString() ?? ''),
+      text: (editablePrice(product)?.toString() ?? ''),
     );
     final List<dynamic> variants =
         (product['size_variants'] as List<dynamic>? ?? []);
     final List<TextEditingController> variantCtrls = variants
         .map<TextEditingController>(
-          (v) => TextEditingController(text: (v['price']?.toString() ?? '')),
+          (v) =>
+              TextEditingController(text: (editablePrice(v)?.toString() ?? '')),
         )
         .toList();
     final name = (product['name'] ?? product['product_name'] ?? '').toString();
+    final shopPriced = hasShopPrice(product);
 
     showModalBottomSheet(
       context: context,
@@ -539,10 +551,15 @@ class _ManageProductsScreenState extends State<ManageProductsScreen> {
                         keyboardType: const TextInputType.numberWithOptions(
                           decimal: true,
                         ),
-                        decoration: priceField('Price'),
+                        decoration: priceField(
+                          shopPriced ? 'Your price' : 'Price',
+                        ),
                       )
                     else ...[
-                      Text('Prices per size', style: AppText.label),
+                      Text(
+                        shopPriced ? 'Your prices per size' : 'Prices per size',
+                        style: AppText.label,
+                      ),
                       const SizedBox(height: AppSpace.sm),
                       ...List.generate(variants.length, (i) {
                         final v = variants[i];
@@ -593,6 +610,8 @@ class _ManageProductsScreenState extends State<ManageProductsScreen> {
       final token = Provider.of<AuthProvider>(context, listen: false).token;
       if (token == null) return;
       final int productId = int.parse(product['id'].toString());
+      final shopPriced = hasShopPrice(product);
+      final Map<String, dynamic> result;
       if (variants.isEmpty) {
         final price = double.tryParse(basePriceCtrl.text);
         if (price == null) {
@@ -601,10 +620,11 @@ class _ManageProductsScreenState extends State<ManageProductsScreen> {
           );
           return;
         }
-        await ApiService.updateProduct(
+        result = await ApiService.updateProduct(
           token,
           productId: productId,
-          price: price,
+          price: shopPriced ? null : price,
+          shopPrice: shopPriced ? price : null,
         );
       } else {
         final List<Map<String, dynamic>> newVariants = [];
@@ -622,10 +642,10 @@ class _ManageProductsScreenState extends State<ManageProductsScreen> {
           newVariants.add({
             'size_id': v['size_id'],
             'unit_id': v['unit_id'],
-            'price': p,
+            shopPriced ? 'shop_price' : 'price': p,
           });
         }
-        await ApiService.updateProduct(
+        result = await ApiService.updateProduct(
           token,
           productId: productId,
           sizeVariants: newVariants,
@@ -633,16 +653,29 @@ class _ManageProductsScreenState extends State<ManageProductsScreen> {
       }
       if (!mounted || !ctx.mounted) return;
       Navigator.of(ctx).pop();
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Price updated')));
+      final customerPrice = result['customer_price'];
+      final from = variants.length > 1 ? 'from ' : '';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            customerPrice == null
+                ? 'Price updated'
+                : 'Price updated. Customers pay $from${Fmt.money(customerPrice)}',
+          ),
+        ),
+      );
       _loadProducts();
     } catch (e) {
       _logger.w('Price update failed: $e');
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Could not update the price. Please try again.'),
+        SnackBar(
+          duration: const Duration(seconds: 6),
+          content: Text(
+            e is ApiServiceException
+                ? e.message
+                : 'Could not update the price. Please try again.',
+          ),
         ),
       );
     }

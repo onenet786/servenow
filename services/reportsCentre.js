@@ -9,6 +9,7 @@
 const riderCash = require('../utils/riderCash');
 const storeAccount = require('../utils/storeAccount');
 const dayBook = require('./cashDayBook');
+const cashOnly = require('./cashOnlyProfit');
 
 const money = (key, label) => ({ key, label, type: 'money' });
 const text = (key, label) => ({ key, label });
@@ -734,6 +735,7 @@ const REPORTS = [
   { key: 'store-payment-register', group: 'Stores', title: 'Store Payment Register', filters: ['store'], run: (db, f) => storePaymentRegister(db, { ...f, excludePickup: true }) },
   { key: 'pickup-payments', group: 'Stores', title: 'Pickup Payments', filters: ['rider', 'store'], run: pickupPayments },
   { key: 'cash-store-check', group: 'Stores', title: 'Cash Store Check', filters: ['store'], run: cashStoreCheck },
+  { key: 'cash-only-profit', group: 'Stores', title: 'Cash Only Profit Check', filters: ['store'], storeTerm: 'cash only', options: cashOnly.OPTIONS, datesWhen: { view: 'sold' }, run: cashOnly.cashOnlyProfit },
   { key: 'day-book', group: 'Accounts', title: 'Day Book (Cash In / Cash Out)', filters: [], run: (db, f) => dayBook.cashDayBook(db, f) },
   { key: 'daybook', group: 'Accounts', title: 'Purchase Daybook (Purchase, Paid, Fuel)', filters: ['store'], run: daybook },
   { key: 'daily-cash-book', group: 'Accounts', title: 'Daily Cash Book', filters: [], run: dailyCashBook },

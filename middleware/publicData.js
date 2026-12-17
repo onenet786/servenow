@@ -10,9 +10,9 @@ const PRIVATE_STORE_KEYS = [
     'bank_id', 'bank_info', 'bank_name', 'bank_account_number', 'bank_code', 'bank_branch_name', 'bank_account_title',
     'store_bank_account_title', 'store_bank_account_number',
     'payment_term', 'payment_grace_days', 'payment_grace_start_date', 'payment_grace_due_date', 'grace_alert_muted_until',
-    'commission_rate', 'store_discount_percent', 'store_discount_apply_all_products',
+    'min_margin_percent', 'commission_rate', 'store_discount_percent', 'store_discount_apply_all_products',
 ];
-const PRIVATE_PRODUCT_KEYS = new Set(['cost_price', 'profit_type', 'profit_value', 'manual_variant_cost_override']);
+const PRIVATE_PRODUCT_KEYS = new Set(['cost_price', 'shop_price', 'profit_type', 'profit_value', 'manual_variant_cost_override']);
 
 const isStaff = (user) => !!user && STAFF_TYPES.has(user.user_type);
 

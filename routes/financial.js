@@ -1382,7 +1382,7 @@ router.get('/entities', async (req, res) => {
         let data = [];
 
         if (type === 'store') {
-            const [stores] = await req.db.execute('SELECT id, name FROM stores ORDER BY name');
+            const [stores] = await req.db.execute('SELECT id, name, payment_term FROM stores ORDER BY name');
             data = stores;
         } else if (type === 'rider') {
             const [riders] = await req.db.execute('SELECT id, CONCAT(first_name, " ", last_name) as name FROM riders ORDER BY first_name');
@@ -9036,6 +9036,11 @@ async function allowedDayBookActions(req, actions) {
     return allowed;
 }
 const validReportDate = (value) => (/^\d{4}-\d{2}-\d{2}$/.test(String(value || '')) ? String(value) : null);
+// A report's own filters: a listed value, or a short search text. Anything else counts as not chosen.
+const reportOptions = (report, query) => Object.fromEntries((report.options || []).map((o) => {
+    const value = String(query[o.key] || '').trim().slice(0, 100);
+    return [o.key, o.type === 'search' || o.values.some(([v]) => v === value) ? value : ''];
+}));
 const validReportId = (value) => (Number.isInteger(Number(value)) && Number(value) > 0 ? Number(value) : null);
 
 // Day Book opening balance: the cash in hand on a date. Later days carry their closing forward.
@@ -9065,8 +9070,8 @@ router.put('/daybook-opening', async (req, res) => {
 
 router.get('/reports-centre', async (req, res) => {
     const reports = [];
-    for (const { key, group, title, filters, noDates } of REPORTS) {
-        if (await canOpenReport(req, key)) reports.push({ key, group, title, filters, noDates: Boolean(noDates) });
+    for (const { key, group, title, filters, noDates, options, storeTerm, datesWhen } of REPORTS) {
+        if (await canOpenReport(req, key)) reports.push({ key, group, title, filters, noDates: Boolean(noDates), options, storeTerm, datesWhen });
     }
     res.json({ success: true, reports });
 });
@@ -9099,7 +9104,8 @@ router.get('/reports-centre/:key', async (req, res) => {
             from: validReportDate(req.query.from),
             to: validReportDate(req.query.to),
             riderId: validReportId(req.query.rider_id),
-            storeId: validReportId(req.query.store_id)
+            storeId: validReportId(req.query.store_id),
+            options: reportOptions(report, req.query)
         });
         if (data.actions) data.actions = await allowedDayBookActions(req, data.actions);
         res.json({ success: true, ...data });

@@ -50,6 +50,7 @@ const {
 const {
     checkProductTimeAvailability
 } = require('../utils/timeAvailability');
+const { marginsForStores, offerWarning } = require('../utils/margin');
 
 const router = express.Router();
 
@@ -917,6 +918,11 @@ router.get('/', softAuth, filterPrivateData, async (req, res) => {
             }
         }
 
+        // The product form needs each store's minimum margin; only staff are told it.
+        const staffCaller = !!req.user && STAFF_TYPES.has(req.user.user_type);
+        const margins = staffCaller ? await marginsForStores(req.db, (stores || []).map((s) => s.id)) : new Map();
+        const minMarginOf = (id) => (staffCaller ? { min_margin_percent: (margins.get(Number(id)) || { percent: 0 }).percent } : {});
+
         if (liteMode) {
             return res.json({
                 success: true,
@@ -925,6 +931,7 @@ router.get('/', softAuth, filterPrivateData, async (req, res) => {
                     branch_id: store.branch_id === undefined || store.branch_id === null ? null : Number(store.branch_id),
                     name: store.name,
                     payment_term: store.payment_term || null,
+                    ...minMarginOf(store.id),
                     payment_grace_days: store.payment_grace_days === null || store.payment_grace_days === undefined ? null : Number(store.payment_grace_days),
                     payment_grace_start_date: store.payment_grace_start_date || null,
                     payment_grace_due_date: calculateGraceDueDate(store.payment_grace_start_date, store.payment_grace_days),
@@ -955,6 +962,7 @@ router.get('/', softAuth, filterPrivateData, async (req, res) => {
                     opening_time: store.opening_time || null,
                     closing_time: store.closing_time || null,
                     payment_term: store.payment_term || null,
+                    ...minMarginOf(store.id),
                     payment_grace_days: store.payment_grace_days === null || store.payment_grace_days === undefined ? null : Number(store.payment_grace_days),
                     payment_grace_start_date: store.payment_grace_start_date || null,
                     payment_grace_due_date: calculateGraceDueDate(store.payment_grace_start_date, store.payment_grace_days),
@@ -1765,6 +1773,19 @@ router.get('/live-promotions', softAuth, async (req, res) => {
     }
 });
 
+// Staff are told when an offer goes under the store's minimum margin. The offer is already saved,
+// so a failed check must not report the save as failed.
+async function marginWarning(req, storeId, campaign) {
+    if (!actsAsAdmin(req) || !campaign.is_enabled) return {};
+    try {
+        const warning = await offerWarning(req.db, storeId, campaign);
+        return warning ? { warning } : {};
+    } catch (error) {
+        console.error('Offer margin check failed:', error.message);
+        return {};
+    }
+}
+
 router.get('/offer-campaigns', authenticateToken, adminOwnerOrStaff('menu_offer_campaigns'), async (req, res) => {
     try {
         await ensureStoreOfferCampaignTables(req.db);
@@ -1983,7 +2004,11 @@ router.post('/offer-campaigns', authenticateToken, adminOwnerOrStaff('menu_offer
         return res.json({
             success: true,
             message: 'Offer campaign created successfully',
-            campaign_id: campaignId
+            campaign_id: campaignId,
+            ...(await marginWarning(req, storeId, {
+                campaign_type: campaignType, discount_type: discountType, discount_value: discountValue,
+                buy_qty: buyQty, get_qty: getQty, apply_scope: applyScope, is_enabled: isEnabled, product_ids: selectedProductIds
+            }))
         });
     } catch (error) {
         console.error('Error creating store offer campaign:', error);
@@ -2093,7 +2118,19 @@ router.put('/offer-campaigns/:id', authenticateToken, adminOwnerOrStaff('menu_of
             }
         }
 
-        return res.json({ success: true, message: 'Offer campaign updated successfully' });
+        let offerProductIds = selectedProductIds;
+        if (!offerProductIds && applyScope === 'selected_products') {
+            const [linked] = await req.db.execute('SELECT product_id FROM store_offer_campaign_products WHERE campaign_id = ?', [campaignId]);
+            offerProductIds = linked.map((r) => Number(r.product_id));
+        }
+        return res.json({
+            success: true,
+            message: 'Offer campaign updated successfully',
+            ...(await marginWarning(req, current.store_id, {
+                campaign_type: campaignType, discount_type: discountType, discount_value: discountValue,
+                buy_qty: buyQty, get_qty: getQty, apply_scope: applyScope, is_enabled: isEnabled, product_ids: offerProductIds || []
+            }))
+        });
     } catch (error) {
         console.error('Error updating store offer campaign:', error);
         return res.status(500).json({

@@ -10,8 +10,8 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap">
-    <link rel="stylesheet" href="css/servenow-ui.css?v=20">
-    <link rel="stylesheet" href="css/hr.css?v=6">
+    <link rel="stylesheet" href="css/servenow-ui.css?v=22">
+    <link rel="stylesheet" href="css/hr.css?v=7">
     <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin />
     <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
     <link rel="dns-prefetch" href="https://cdnjs.cloudflare.com" />
@@ -98,6 +98,11 @@
                 <li>
                   <a href="admin.html#stores" class="tab-link" data-tab="stores"
                     ><i class="fas fa-store"></i> Stores</a
+                  >
+                </li>
+                <li>
+                  <a href="admin.html#profit-margin" class="tab-link" data-tab="profit-margin"
+                    ><i class="fas fa-percent"></i> Profit Margin</a
                   >
                 </li>
                 <li>
@@ -2320,12 +2325,103 @@
               <label for="rcStore">Store</label>
               <select id="rcStore"></select>
             </div>
+            <div id="rcOptions" style="display: contents"></div>
             <div class="filter-group">
               <label>&nbsp;</label>
               <button type="submit" class="btn btn-primary">Show Report</button>
             </div>
           </form>
           <div id="rcResult"></div>
+        </div>
+
+        <div id="profit-margin" class="tab-content">
+          <div class="hr-page">
+            <div class="hr-head">
+              <div>
+                <span class="hr-eyebrow">Cash Only stores</span>
+                <h2>Profit Margin</h2>
+              </div>
+              <form class="hr-actions pm-common" id="pmCommonForm">
+                <label for="pmCommon">Common minimum</label>
+                <span class="pm-percent"><input type="number" id="pmCommon" class="form-control" min="0" max="90" step="0.01" placeholder="Off" /><span>%</span></span>
+                <button type="submit" class="btn btn-primary" id="pmCommonSave">Save</button>
+              </form>
+            </div>
+            <div class="hr-kpis" id="pmKpis"></div>
+
+            <div id="pmStoresView" class="pm-view">
+              <div class="hr-card">
+                <div class="hr-card-head">
+                  <h3>Stores<small id="pmStoreCount"></small></h3>
+                  <div class="hr-tools">
+                    <div class="hr-segments" role="group" aria-label="Show">
+                      <button type="button" class="is-on" data-pm-filter="all">All</button>
+                      <button type="button" data-pm-filter="below">Below minimum</button>
+                      <button type="button" data-pm-filter="own">Own minimum</button>
+                    </div>
+                    <div class="hr-search">
+                      <i class="fas fa-search"></i>
+                      <input type="search" id="pmSearch" class="form-control" placeholder="Search store" autocomplete="off" aria-label="Search store" />
+                    </div>
+                    <button type="button" class="btn btn-primary" id="pmReviewAll" disabled><i class="fas fa-list-check fa-list"></i> Review all</button>
+                  </div>
+                </div>
+                <div class="table-container hr-table">
+                  <table>
+                    <thead><tr><th>Store</th><th>Minimum margin</th><th class="hr-num">Prices</th><th class="hr-num">Below</th><th class="hr-num">No price or cost</th><th>Offers below</th><th>Actions</th></tr></thead>
+                    <tbody id="pmStoresBody"></tbody>
+                  </table>
+                </div>
+              </div>
+              <div class="pm-history">
+                <div class="hr-card">
+                  <div class="hr-card-head"><h3>Prices raised</h3></div>
+                  <div class="table-container hr-table">
+                    <table>
+                      <thead><tr><th>Date</th><th>Stores</th><th class="hr-num">Prices</th><th>By</th><th>Undo</th></tr></thead>
+                      <tbody id="pmRunsBody"></tbody>
+                    </table>
+                  </div>
+                </div>
+                <div class="hr-card">
+                  <div class="hr-card-head"><h3>Minimum changed</h3></div>
+                  <div class="table-container hr-table">
+                    <table>
+                      <thead><tr><th>Date</th><th>For</th><th>From</th><th>To</th><th>By</th></tr></thead>
+                      <tbody id="pmChangesBody"></tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div id="pmReviewView" class="pm-view" hidden>
+              <div class="hr-card">
+                <div class="hr-card-head">
+                  <h3><span id="pmReviewTitle"></span><small id="pmReviewCount"></small></h3>
+                  <div class="hr-tools">
+                    <button type="button" class="btn btn-secondary" id="pmBack"><i class="fas fa-arrow-left"></i> Back</button>
+                    <button type="button" class="btn btn-primary" id="pmApply"></button>
+                  </div>
+                </div>
+                <div class="table-container hr-table">
+                  <table>
+                    <thead><tr><th><input type="checkbox" id="pmTickAll" aria-label="Tick all" /></th><th>Product</th><th>Size / unit</th><th class="hr-num">Cost</th><th class="hr-num">Price now</th><th class="hr-num">Margin</th><th class="hr-num">New price</th><th class="hr-num">Change</th></tr></thead>
+                    <tbody id="pmReviewBody"></tbody>
+                  </table>
+                </div>
+              </div>
+              <div class="hr-card" id="pmFixCard" hidden>
+                <div class="hr-card-head"><h3>No price or cost</h3></div>
+                <div class="table-container hr-table">
+                  <table>
+                    <thead><tr><th>Store</th><th>Product</th><th>Size / unit</th><th>Missing</th></tr></thead>
+                    <tbody id="pmFixBody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div id="store-payments" class="tab-content">
@@ -4657,11 +4753,11 @@
         
         <!-- Modal Header with vibrant gradient and crisp white title + close button -->
         <div class="modal-header" style="padding: 0.85rem 1.4rem; margin: 0; background: linear-gradient(135deg, #4f46e5, #6366f1); color: #fff; border-radius: 16px 16px 0 0; display: flex; justify-content: space-between; align-items: center; flex-shrink: 0; border-bottom: 1px solid rgba(255,255,255,0.15);">
-          <h3 style="margin: 0; font-size: 1.2rem; font-weight: 700; color: #ffffff !important; display: flex; align-items: center; gap: 0.55rem; letter-spacing: -0.2px;">
+          <h3 style="margin: 0; font-size: 1.2rem; font-weight: 700; color: #ffffff; display: flex; align-items: center; gap: 0.55rem; letter-spacing: -0.2px;">
             <i class="fas fa-box-open" style="color: #c7d2fe;"></i>
             <span id="addProductModalTitle">Add New Product</span>
           </h3>
-          <span class="close" data-modal="addProductModal" style="color: #ffffff !important; font-size: 1.75rem; line-height: 1; opacity: 0.9; cursor: pointer; padding: 0 4px; transition: opacity 0.15s, transform 0.15s;" onmouseover="this.style.opacity='1'; this.style.transform='scale(1.15)';" onmouseout="this.style.opacity='0.9'; this.style.transform='scale(1)';">&times;</span>
+          <span class="close" data-modal="addProductModal" style="color: #ffffff; font-size: 1.75rem; line-height: 1; opacity: 0.9; cursor: pointer; padding: 0 4px; transition: opacity 0.15s, transform 0.15s;" onmouseover="this.style.opacity='1'; this.style.transform='scale(1.15)';" onmouseout="this.style.opacity='0.9'; this.style.transform='scale(1)';">&times;</span>
         </div>
 
         <!-- Modal Body with dedicated scroll container -->
@@ -5647,7 +5743,7 @@
     </div>
 
     <script src="js/app.js?v=35" defer></script>
-    <script src="js/branch-scope.js?v=7" defer></script>
+    <script src="js/branch-scope.js?v=8" defer></script>
     <script src="/socket.io/socket.io.js" defer></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.31/jspdf.plugin.autotable.min.js"></script>
@@ -5656,13 +5752,14 @@
     <script src="js/voucher-corrections.js?v=1" defer></script>
     <script src="js/financial.js?v=34" defer></script>
     <script src="js/store-payments.js?v=4" defer></script>
-    <script src="js/reports-centre.js?v=6" defer></script>
+    <script src="js/reports-centre.js?v=8" defer></script>
     <script src="js/face.js?v=1" defer></script>
     <script src="js/dashboard.js?v=4" defer></script>
     <script src="js/hr.js?v=15" defer></script>
     <script src="js/gl-accounts.js?v=3" defer></script>
+    <script src="js/profit-margin.js?v=1" defer></script>
     <script src="js/user-rights.js?v=2" defer></script>
-    <script src="js/admin.js?v=67" defer></script>
+    <script src="js/admin.js?v=70" defer></script>
     <script src="js/branch-admin.js?v=8" defer></script>
     <script src="js/inventory-report.js?v=14" defer></script>
     <script src="js/report-tools.js?v=7" defer></script>

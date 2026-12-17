@@ -106,6 +106,8 @@
   };
 
   window.BranchScope = {
+    // Known once `ready` has settled.
+    isBranchAccount: () => scope !== null,
     // Show a record's branch in the form, or the branch in use for a new record.
     setField(formId, branchId) {
       const el = fieldOf(formId);

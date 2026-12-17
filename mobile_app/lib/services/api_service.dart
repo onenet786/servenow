@@ -302,10 +302,7 @@ class ApiService {
     final response = await _post(
       uri,
       headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
-        'id_token': idToken,
-        'branch_id': ?branchId,
-      }),
+      body: jsonEncode({'id_token': idToken, 'branch_id': ?branchId}),
     );
     return _handleResponse(response);
   }
@@ -584,8 +581,12 @@ class ApiService {
     return (data['branches'] as List<dynamic>?) ?? [];
   }
 
-  static Future<List<dynamic>> getCategories({bool forceRefresh = false}) async {
-    if (!forceRefresh && _categoriesCache != null && _categoriesCache!.isFresh) {
+  static Future<List<dynamic>> getCategories({
+    bool forceRefresh = false,
+  }) async {
+    if (!forceRefresh &&
+        _categoriesCache != null &&
+        _categoriesCache!.isFresh) {
       return _categoriesCache!.value;
     }
     final uri = Uri.parse('$baseUrl/api/categories');
@@ -1485,7 +1486,9 @@ class ApiService {
     return _handleResponse(response);
   }
 
-  static Future<Map<String, dynamic>> getStorePaymentsReport(String token) async {
+  static Future<Map<String, dynamic>> getStorePaymentsReport(
+    String token,
+  ) async {
     final uri = Uri.parse('$baseUrl/api/financial/reports/store-payments');
     _logger.d('ApiService: GET $uri');
     final response = await _get(
@@ -1652,6 +1655,7 @@ class ApiService {
     required int productId,
     String? name,
     double? price,
+    double? shopPrice,
     List<Map<String, dynamic>>? sizeVariants,
     double? costPrice,
     String? discountType,
@@ -1662,6 +1666,7 @@ class ApiService {
     final body = <String, dynamic>{};
     if (name != null) body['name'] = name;
     if (price != null) body['price'] = price;
+    if (shopPrice != null) body['shop_price'] = shopPrice;
     if (sizeVariants != null) {
       body['size_variants'] = sizeVariants;
     }
@@ -1723,7 +1728,9 @@ class ApiService {
       body['speed'] = double.parse(speed.clamp(0, 60).toStringAsFixed(2));
     }
     if (accuracy != null && accuracy.isFinite && accuracy >= 0) {
-      body['accuracy'] = double.parse(accuracy.clamp(0, 5000).toStringAsFixed(1));
+      body['accuracy'] = double.parse(
+        accuracy.clamp(0, 5000).toStringAsFixed(1),
+      );
     }
     final response = await _put(
       uri,

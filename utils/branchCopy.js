@@ -17,7 +17,7 @@ const STORE_SKIP = new Set([
     // The original owner's agreement and contacts
     'phone', 'email', 'commission_rate', 'payment_term',
     'payment_grace_days', 'payment_grace_start_date', 'payment_grace_due_date', 'grace_alert_muted_until',
-    'store_discount_percent', 'store_discount_apply_all_products',
+    'store_discount_percent', 'store_discount_apply_all_products', 'min_margin_percent',
 ]);
 // Stock belongs to the original store's shelf; the copy starts at 0.
 const PRODUCT_SKIP = new Set(['id', 'store_id', 'created_at', 'updated_at', 'stock_quantity']);

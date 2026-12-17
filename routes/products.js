@@ -24,6 +24,67 @@ function dropOwnerPricingFields(req) {
     }
 }
 
+// Cash Only store with a minimum margin: the price its owner types is the shop's own price (what
+// the rider pays the shop), and the margin is added on top for the customer. Rewrites the request
+// to that cost and sale price. An older app sends the price it was shown as `price`; when that is
+// still the saved sale price or cost, nothing was changed, so a save never adds the margin twice.
+function applyShopPrices(req, percent, product = null, storedVariants = []) {
+    const body = req.body;
+    const price = (entry, was) => {
+        const explicit = normalizeNumber(entry.shop_price);
+        const typed = explicit.present ? explicit : normalizeNumber(entry.price);
+        if (!typed.present) return was && was.cost_price !== null ? { cost: Number(was.cost_price), price: Number(was.price) } : null;
+        if (!typed.ok) return null;
+        if (was && was.cost_price !== null && was.cost_price !== undefined
+            && (sameMoney(typed.value, was.cost_price) || (!explicit.present && sameMoney(typed.value, was.price)))) {
+            return { cost: Number(was.cost_price), price: Number(was.price) };
+        }
+        const cost = roundMoney(typed.value);
+        return { cost, price: priceForShopPrice(cost, percent, { ...(was || {}), profit_type: product && product.profit_type }) };
+    };
+
+    const field = body.size_variants !== undefined ? 'size_variants' : body.variants !== undefined ? 'variants' : null;
+    if (field) {
+        const before = new Map(storedVariants.map((v) => [variantKey(v), v]));
+        let raw = body[field];
+        if (typeof raw === 'string') { try { raw = JSON.parse(raw); } catch (_) { raw = []; } }
+        body[field] = (Array.isArray(raw) ? raw : []).filter((v) => v && typeof v === 'object').map((v) => {
+            const stored = before.get(variantKey(v));
+            const set = price(v, stored && { ...stored, cost_price: stored.cost_price ?? (product && product.cost_price) });
+            return set ? { size_id: v.size_id, unit_id: v.unit_id, price: set.price, cost_price: set.cost } : { size_id: v.size_id, unit_id: v.unit_id };
+        });
+        const cheapest = body[field].filter((v) => v.price !== undefined).sort((a, b) => a.price - b.price)[0];
+        if (cheapest) {
+            body.price = cheapest.price;
+            body.cost_price = cheapest.cost_price;
+            body.manual_variant_cost_override = true;
+        }
+    } else if (body.price !== undefined || body.shop_price !== undefined) {
+        const set = price(body, product);
+        if (set) {
+            body.price = set.price;
+            body.cost_price = set.cost;
+        }
+    }
+    if (!product && body.cost_price !== undefined) {
+        body.profit_type = 'amount';
+        body.profit_value = roundMoney(body.price - body.cost_price);
+    }
+    delete body.shop_price;
+}
+
+// Names for the size or unit in a refused price.
+async function nameVariants(db, lines) {
+    for (const line of lines) {
+        if (line.label || (!line.size_id && !line.unit_id)) continue;
+        const [rows] = line.size_id
+            ? await db.execute('SELECT label AS name FROM sizes WHERE id = ? LIMIT 1', [line.size_id])
+            : await db.execute('SELECT name FROM units WHERE id = ? LIMIT 1', [line.unit_id]);
+        line.label = rows && rows[0] ? rows[0].name : null;
+    }
+    return lines;
+}
+
 const mayManageStore = (user, ownerId) =>
     STAFF_TYPES.has(user.user_type) || Number(ownerId) === Number(user.id);
 const fs = require('fs');
@@ -41,6 +102,9 @@ const {
     campaignsForProduct,
     applyBestCampaignToPrice
 } = require('../utils/offerCampaigns');
+const {
+    roundAutoCost, refusal, tooLow, priceForShopPrice, sameMoney, variantKey, marginForStore, marginsForStores
+} = require('../utils/margin');
 const {
     checkProductTimeAvailability,
     normalizeTimeHHMM
@@ -97,12 +161,7 @@ function deriveCostForPrice({ price, paymentTerm, discountType, discountValue, p
         if (!Number.isFinite(pv) || pv <= 0) return rounded;
         const pt = String(profitType || 'amount').toLowerCase();
         const profitAmount = pt === 'percent' ? (rounded * pv / 100) : pv;
-        let cost = roundMoney(Math.max(0, rounded - profitAmount));
-        if (isCashOnlyPaymentTerm(paymentTerm) && pt === 'percent') {
-            // Cash-only with % profit must be rounded figures.
-            cost = Math.round(Number(cost || 0));
-        }
-        return cost;
+        return roundMoney(Math.max(0, rounded - profitAmount));
     }
     return rounded;
 }
@@ -168,6 +227,26 @@ function getMinVariantPrice(variants) {
     }
     return min;
 }
+
+// Sale price and cost of one size or unit, as it will be saved.
+function priceVariant(v, { paymentTerm, discountType, discountValue, profitValue, profitType, minMargin }) {
+    const hasManualCost = v.cost_price !== null && v.cost_price !== undefined && Number.isFinite(Number(v.cost_price));
+    let price = roundMoney(v.price);
+    if (isCashOnlyPaymentTerm(paymentTerm) && profitType === 'percent' && !hasManualCost) {
+        const rounded = roundToNearestTen(price);
+        if (rounded !== null) price = rounded;
+    }
+    let cost;
+    if (hasManualCost) {
+        cost = roundMoney(Number(v.cost_price));
+    } else {
+        const derived = deriveCostForPrice({ price: v.price, paymentTerm, discountType, discountValue, profitValue, profitType });
+        cost = roundAutoCost(price, derived === null ? roundMoney(v.price) : derived, minMargin, v.price);
+    }
+    return { size_id: v.size_id ?? null, unit_id: v.unit_id ?? null, price, cost_price: cost };
+}
+
+const cheapestVariant = (variants) => variants.reduce((low, v) => (v.price < low.price ? v : low));
 
 let _productSchemaEnsured = false;
 let _productColumnsEnsured = false;
@@ -388,6 +467,14 @@ async function downloadImageToUploads(remoteUrl) {
 }
 
 // Get all products with optional category filter
+// The stores of a signed-in owner where the price they manage is the shop's price, not the
+// customer's (Cash Only with a minimum margin).
+async function ownerShopPricing(req, storeIds) {
+    if (!req.user || req.user.user_type !== 'store_owner') return new Set();
+    const margins = await marginsForStores(req.db, storeIds);
+    return new Set([...margins].filter(([, m]) => m.percent > 0 && Number(m.owner_id) === Number(req.user.id)).map(([id]) => id));
+}
+
 router.get('/', softAuth, filterPrivateData, async (req, res) => {
     try {
         await ensureProductSizePricesTable(req.db);
@@ -479,6 +566,7 @@ router.get('/', softAuth, filterPrivateData, async (req, res) => {
             : {};
         const storeIds = Array.from(new Set((products || []).map((p) => Number(p.store_id)).filter((x) => Number.isInteger(x) && x > 0)));
         const activeCampaignMap = await getActiveStoreCampaignsMap(req.db, storeIds);
+        const shopPricing = await ownerShopPricing(req, storeIds);
 
         res.json({
             success: true,
@@ -499,10 +587,12 @@ router.get('/', softAuth, filterPrivateData, async (req, res) => {
                             cost_price: product.cost_price === null || product.cost_price === undefined ? null : Number(product.cost_price)
                         }] : []))
                     : [];
+                const shopPriced = shopPricing.has(Number(product.store_id));
                 const enrichedVariants = baseVariants.map((v) => {
                     const variantOffer = applyBestCampaignToPrice(Number(v.price), applicable);
                     return {
                         ...v,
+                        ...(shopPriced ? { shop_price: v.cost_price ?? product.cost_price ?? v.price } : {}),
                         original_price: variantOffer.original_price,
                         promotional_price: variantOffer.promotional_price,
                         has_active_offer: variantOffer.has_active_offer,
@@ -516,6 +606,7 @@ router.get('/', softAuth, filterPrivateData, async (req, res) => {
                     description: product.description,
                     cost_price: product.cost_price,
                     price: product.price,
+                    ...(shopPriced ? { shop_price: product.cost_price ?? product.price } : {}),
                     original_price: offer.original_price,
                     promotional_price: offer.promotional_price,
                     has_active_offer: offer.has_active_offer,
@@ -861,15 +952,10 @@ router.post('/', authenticateToken, requireStaffAccess, requireStaffRight('actio
         const stock_quantity = req.body.stock_quantity ?? 0;
         const unit_id = req.body.unit_id ?? null;
         const size_id = req.body.size_id ?? null;
-        const price = req.body.price;
-        const cost_price = req.body.cost_price;
         const discount_type = req.body.discount_type;
         const discount_value = req.body.discount_value;
-        const profit_value = req.body.profit_value;
-        const profit_type = req.body.profit_type;
         const available_from = normalizeTimeHHMM(req.body.available_from);
         const available_to = normalizeTimeHHMM(req.body.available_to);
-        const manualVariantMode = normalizeBoolean(req.body.manual_variant_cost_override);
         let image_url = req.body.image_url ?? null;
 
         // Check if store exists and user has permission
@@ -892,6 +978,14 @@ router.post('/', authenticateToken, requireStaffAccess, requireStaffRight('actio
                 message: 'You do not have permission to add products to this store'
             });
         }
+
+        const minMargin = await marginForStore(req.db, store_id);
+        if (minMargin > 0 && req.user.user_type === 'store_owner') applyShopPrices(req, minMargin);
+        const price = req.body.price;
+        const cost_price = req.body.cost_price;
+        const profit_value = req.body.profit_value;
+        const profit_type = req.body.profit_type;
+        const manualVariantMode = normalizeBoolean(req.body.manual_variant_cost_override);
 
         const normalizedPrice = normalizeNumber(price);
         const requestedVariants = normalizeSizeVariantsInput(req.body.size_variants ?? req.body.variants);
@@ -962,15 +1056,31 @@ router.post('/', authenticateToken, requireStaffAccess, requireStaffRight('actio
         // --- LOGIC FIX END ---
         
         let finalPriceForInsert = roundMoney(normalizedEffectivePrice.value);
-        if (!manualCostOverride) {
-            const roundedAutoCost = roundToNearestTen(derivedCost);
-            if (roundedAutoCost !== null) derivedCost = roundedAutoCost;
-        }
         if (isCashOnlyPaymentTerm(paymentTerm) && profitType === 'percent' && !manualCostOverride) {
             const roundedAutoPrice = roundToNearestTen(finalPriceForInsert);
             if (roundedAutoPrice !== null) finalPriceForInsert = roundedAutoPrice;
         }
         if (derivedCost === null) return res.status(400).json({ success: false, message: 'Invalid price/cost input' });
+        if (!manualCostOverride) derivedCost = roundAutoCost(finalPriceForInsert, derivedCost, minMargin, normalizedEffectivePrice.value);
+
+        const pricedVariants = hasRequestedVariants
+            ? requestedVariants.map((v) => priceVariant(v, {
+                paymentTerm, discountType: effectiveDiscountType,
+                discountValue: Number.isFinite(effectiveDiscountValue) ? effectiveDiscountValue : null,
+                profitValue: normalizedProfit.present && normalizedProfit.ok ? normalizedProfit.value : null,
+                profitType, minMargin
+            }))
+            : [];
+        const refused = tooLow(
+            hasRequestedVariants
+                ? pricedVariants.map((v) => ({ ...v, cost: v.cost_price }))
+                : [{ price: finalPriceForInsert, cost: derivedCost }],
+            minMargin
+        );
+        if (refused.length) return res.status(400).json(refusal(await nameVariants(req.db, refused), minMargin));
+        if (hasRequestedVariants && tooLow([{ price: finalPriceForInsert, cost: derivedCost }], minMargin).length) {
+            derivedCost = cheapestVariant(pricedVariants).cost_price;
+        }
 
         // Check if category exists (if provided)
         if (category_id) {
@@ -1072,36 +1182,13 @@ router.post('/', authenticateToken, requireStaffAccess, requireStaffRight('actio
             if (!ensured) {
                 return res.status(500).json({ success: false, message: 'Failed to initialize size pricing table' });
             }
-            const dv = Number.isFinite(effectiveDiscountValue) ? effectiveDiscountValue : null;
-            const pv = (normalizedProfit.present && normalizedProfit.ok) ? normalizedProfit.value : null;
-            const values = [];
-            const placeholders = [];
-            const variantsWithCost = [];
-            for (let i = 0; i < requestedVariants.length; i++) {
-                const v = requestedVariants[i];
-                const derivedVariantCost = deriveCostForPrice({ price: v.price, paymentTerm, discountType: effectiveDiscountType, discountValue: dv, profitValue: pv, profitType });
-                let variantPrice = roundMoney(v.price);
-                const hasManualVariantCost = v.cost_price !== null && v.cost_price !== undefined && Number.isFinite(Number(v.cost_price));
-                let variantCost = hasManualVariantCost
-                    ? roundMoney(Number(v.cost_price))
-                    : (derivedVariantCost === null ? roundMoney(v.price) : derivedVariantCost);
-                if (!hasManualVariantCost) {
-                    const roundedAutoVariantCost = roundToNearestTen(variantCost);
-                    if (roundedAutoVariantCost !== null) variantCost = roundedAutoVariantCost;
-                }
-                if (isCashOnlyPaymentTerm(paymentTerm) && profitType === 'percent' && !hasManualVariantCost) {
-                    const roundedAutoVariantPrice = roundToNearestTen(variantPrice);
-                    if (roundedAutoVariantPrice !== null) variantPrice = roundedAutoVariantPrice;
-                }
-                variantsWithCost.push({ size_id: v.size_id ?? null, unit_id: v.unit_id ?? null, price: variantPrice, cost_price: variantCost });
-                placeholders.push('(?, ?, ?, ?, ?, ?)');
-                values.push(result.insertId, v.size_id ?? null, v.unit_id ?? null, variantPrice, variantCost, i);
-            }
+            const placeholders = pricedVariants.map(() => '(?, ?, ?, ?, ?, ?)');
+            const values = pricedVariants.flatMap((v, i) => [result.insertId, v.size_id, v.unit_id, v.price, v.cost_price, i]);
             await req.db.execute(
                 `INSERT INTO product_size_prices (product_id, size_id, unit_id, price, cost_price, sort_order) VALUES ${placeholders.join(',')}`,
                 values
             );
-            requestedVariants.splice(0, requestedVariants.length, ...variantsWithCost);
+            requestedVariants.splice(0, requestedVariants.length, ...pricedVariants);
         }
 
         res.status(201).json({
@@ -1131,6 +1218,7 @@ router.put('/:id', authenticateToken, requireStaffAccess, requireStaffRight('act
     body('name').optional().trim().isLength({ min: 2 }).withMessage('Product name must be at least 2 characters'),
     body('cost_price').optional().isFloat({ min: 0 }).withMessage('Cost price must be a positive number'),
     body('price').optional().isFloat({ min: 0 }).withMessage('Price must be a positive number'),
+    body('shop_price').optional().isFloat({ min: 0 }).withMessage('Price must be a positive number'),
     body('discount_type').optional().isIn(['amount', 'percent']).withMessage('Invalid discount type'),
     body('discount_value').optional().isFloat({ min: 0 }).withMessage('Discount value must be a positive number'),
     body('profit_value').optional().isFloat({ min: 0 }).withMessage('Profit value must be a positive number'),
@@ -1182,15 +1270,9 @@ router.put('/:id', authenticateToken, requireStaffAccess, requireStaffRight('act
         const store_id = req.body.store_id;
         const stock_quantity = req.body.stock_quantity;
         const is_available = req.body.is_available;
-        const cost_price = req.body.cost_price;
-        let price = req.body.price;
         const discount_type = req.body.discount_type;
         const discount_value = req.body.discount_value;
-        const profit_value = req.body.profit_value;
-        const profit_type = req.body.profit_type;
-        const manualVariantMode = normalizeBoolean(req.body.manual_variant_cost_override);
         let image_url = req.body.image_url;
-        const profitType = String(profit_type || 'amount').toLowerCase() === 'percent' ? 'percent' : 'amount';
         let effectivePaymentTerm = product.payment_term;
         let effectiveStoreDiscountEnabled = isDiscountPaymentTerm(product.payment_term) && Number(product.store_discount_apply_all_products || 0) === 1;
         let effectiveStoreDiscountPercent = Number(product.store_discount_percent);
@@ -1225,6 +1307,29 @@ router.put('/:id', authenticateToken, requireStaffAccess, requireStaffRight('act
             effectiveStoreDiscountPercent = Number(targetStore.store_discount_percent);
         }
 
+        const targetStore = store_id !== undefined ? parseInt(String(store_id), 10) : Number(product.store_id);
+        const movedStore = targetStore !== Number(product.store_id);
+        const minMargin = await marginForStore(req.db, targetStore);
+        const storedVariants = minMargin > 0
+            ? ((await loadProductSizeVariants(req.db, [product.id]))[product.id] || [])
+            : [];
+        // A single size is kept on the product itself, and apps send it back as a list of one.
+        if (minMargin > 0 && !storedVariants.length && product.size_id) {
+            storedVariants.push({ size_id: product.size_id, unit_id: null, price: product.price, cost_price: product.cost_price });
+        }
+        const ownerEdit = req.user.user_type === 'store_owner';
+        if (minMargin > 0 && ownerEdit) applyShopPrices(req, minMargin, product, storedVariants);
+        else delete req.body.shop_price;
+        const cost_price = req.body.cost_price;
+        let price = req.body.price;
+        const profit_value = req.body.profit_value;
+        const profit_type = req.body.profit_type;
+        const profitType = String(profit_type || 'amount').toLowerCase() === 'percent' ? 'percent' : 'amount';
+        const manualVariantMode = normalizeBoolean(req.body.manual_variant_cost_override);
+        // Saved prices only excuse a line that stays in its store: a moved product must meet the
+        // new store's minimum with everything it brings along.
+        const unchangedLines = movedStore ? [] : storedVariants;
+
         const variantsProvided = (req.body && (req.body.size_variants !== undefined || req.body.variants !== undefined));
         const requestedVariants = normalizeSizeVariantsInput(req.body.size_variants ?? req.body.variants);
         const hasRequestedVariants = requestedVariants.length > 0;
@@ -1238,49 +1343,37 @@ router.put('/:id', authenticateToken, requireStaffAccess, requireStaffRight('act
                 return res.status(400).json({ success: false, message: 'Invalid size prices' });
             }
             price = minPrice;
+            const normDisc = normalizeNumber(discount_value);
+            const dv = effectiveStoreDiscountEnabled
+                ? (Number.isFinite(effectiveStoreDiscountPercent) && effectiveStoreDiscountPercent >= 0 ? effectiveStoreDiscountPercent : 0)
+                : ((normDisc.present && normDisc.ok) ? normDisc.value : normalizeNumber(product.discount_value).value);
+            const normProfit = normalizeNumber(profit_value);
+            let pv = (normProfit.present && normProfit.ok) ? normProfit.value : null;
+            if (pv === null && isProfitPaymentTerm(effectivePaymentTerm)) {
+                const existingPrice = Number(product.price);
+                const existingCost = Number(product.cost_price);
+                if (Number.isFinite(existingPrice) && Number.isFinite(existingCost)) {
+                    pv = Math.max(0, roundMoney(existingPrice - existingCost));
+                }
+            }
+            const finalDiscountTypeForVariants = effectiveStoreDiscountEnabled
+                ? 'percent'
+                : (discount_type !== undefined ? discount_type : product.discount_type);
+            requestedVariants.forEach((v, i) => {
+                requestedVariants[i] = priceVariant(v, {
+                    paymentTerm: effectivePaymentTerm, discountType: finalDiscountTypeForVariants, discountValue: dv,
+                    profitValue: pv, profitType, minMargin
+                });
+            });
+            // Checked before anything is written: the saved sizes are replaced below.
+            const refused = tooLow(requestedVariants.map((v) => ({ ...v, cost: v.cost_price })), minMargin, unchangedLines);
+            if (refused.length) return res.status(400).json(refusal(await nameVariants(req.db, refused), minMargin));
             try {
                 const ensured = await ensureProductSizePricesTable(req.db);
                 if (!ensured) return res.status(500).json({ success: false, message: 'Failed to initialize size pricing table' });
                 await req.db.execute('DELETE FROM product_size_prices WHERE product_id = ?', [id]);
-                const normDisc = normalizeNumber(discount_value);
-                const dv = effectiveStoreDiscountEnabled
-                    ? (Number.isFinite(effectiveStoreDiscountPercent) && effectiveStoreDiscountPercent >= 0 ? effectiveStoreDiscountPercent : 0)
-                    : ((normDisc.present && normDisc.ok) ? normDisc.value : normalizeNumber(product.discount_value).value);
-                const normProfit = normalizeNumber(profit_value);
-                let pv = (normProfit.present && normProfit.ok) ? normProfit.value : null;
-                if (pv === null && isProfitPaymentTerm(effectivePaymentTerm)) {
-                    const existingPrice = Number(product.price);
-                    const existingCost = Number(product.cost_price);
-                    if (Number.isFinite(existingPrice) && Number.isFinite(existingCost)) {
-                        pv = Math.max(0, roundMoney(existingPrice - existingCost));
-                    }
-                }
-                const finalDiscountTypeForVariants = effectiveStoreDiscountEnabled
-                    ? 'percent'
-                    : (discount_type !== undefined ? discount_type : product.discount_type);
-                const values = [];
-                const placeholders = [];
-                for (let i = 0; i < requestedVariants.length; i++) {
-                    const v = requestedVariants[i];
-                    const derivedVariantCost = deriveCostForPrice({ price: v.price, paymentTerm: effectivePaymentTerm, discountType: finalDiscountTypeForVariants, discountValue: dv, profitValue: pv, profitType });
-                    let variantPrice = roundMoney(v.price);
-                    const hasManualVariantCost = v.cost_price !== null && v.cost_price !== undefined && Number.isFinite(Number(v.cost_price));
-                    let variantCost = hasManualVariantCost
-                        ? roundMoney(Number(v.cost_price))
-                        : (derivedVariantCost === null ? roundMoney(v.price) : derivedVariantCost);
-                    if (!hasManualVariantCost) {
-                        const roundedAutoVariantCost = roundToNearestTen(variantCost);
-                        if (roundedAutoVariantCost !== null) variantCost = roundedAutoVariantCost;
-                    }
-                    if (isCashOnlyPaymentTerm(effectivePaymentTerm) && profitType === 'percent' && !hasManualVariantCost) {
-                        const roundedAutoVariantPrice = roundToNearestTen(variantPrice);
-                        if (roundedAutoVariantPrice !== null) variantPrice = roundedAutoVariantPrice;
-                    }
-                    placeholders.push('(?, ?, ?, ?, ?, ?)');
-                    values.push(id, v.size_id ?? null, v.unit_id ?? null, variantPrice, variantCost, i);
-                    v.cost_price = variantCost;
-                    v.price = variantPrice;
-                }
+                const placeholders = requestedVariants.map(() => '(?, ?, ?, ?, ?, ?)');
+                const values = requestedVariants.flatMap((v, i) => [id, v.size_id, v.unit_id, v.price, v.cost_price, i]);
                 await req.db.execute(
                     `INSERT INTO product_size_prices (product_id, size_id, unit_id, price, cost_price, sort_order) VALUES ${placeholders.join(',')}`,
                     values
@@ -1337,6 +1430,8 @@ router.put('/:id', authenticateToken, requireStaffAccess, requireStaffRight('act
         // --- LOGIC FIX START: Enforce "Cost = Price - Discount" on Update ---
         
         let derivedCost = null;
+        const pricingTouched = movedStore || variantsProvided
+            || [price, cost_price, profit_type, profit_value].some((v) => v !== undefined);
         const manualCostOverride = normalizedCost.present && normalizedCost.ok;
         let finalPrice = normalizedPrice.present && normalizedPrice.ok ? roundMoney(normalizedPrice.value) : product.price;
         let finalDiscountType = effectiveStoreDiscountEnabled
@@ -1363,6 +1458,8 @@ router.put('/:id', authenticateToken, requireStaffAccess, requireStaffRight('act
                 // Priority 3: Default to Price (0 Profit)
                 derivedCost = roundMoney(finalPrice);
             }
+        } else if (hasProfitTerm && !pricingTouched) {
+            // Only the name, stock, picture or times changed: the cost stays exactly as it is.
         } else if (hasProfitTerm) {
             let finalProfitValue = normalizedProfit.present && normalizedProfit.ok ? normalizedProfit.value : null;
             if (finalProfitValue === null) {
@@ -1390,6 +1487,7 @@ router.put('/:id', authenticateToken, requireStaffAccess, requireStaffRight('act
             }
         }
 
+        const typedPrice = finalPrice;
         if (normalizedPrice.present) {
             if (!normalizedPrice.ok) return res.status(400).json({ success: false, message: 'Invalid price' });
             if (isCashOnlyPaymentTerm(effectivePaymentTerm) && profitType === 'percent') {
@@ -1398,7 +1496,27 @@ router.put('/:id', authenticateToken, requireStaffAccess, requireStaffRight('act
             updateFields.push('price = ?');
             updateValues.push(finalPrice);
         }
-        if (hasProfitTerm) {
+        if (derivedCost !== null && !manualCostOverride) {
+            derivedCost = roundAutoCost(finalPrice, derivedCost, minMargin, typedPrice);
+        }
+        if (derivedCost !== null && variantsProvided) {
+            if (tooLow([{ price: finalPrice, cost: derivedCost }], minMargin).length) {
+                derivedCost = cheapestVariant(requestedVariants).cost_price;
+            }
+        } else if (derivedCost !== null) {
+            const lines = [{ price: finalPrice, cost: derivedCost }];
+            const saved = movedStore ? [] : [product];
+            const refused = tooLow(lines, minMargin, saved.map((x) => ({ price: x.price, cost_price: x.cost_price })));
+            // Sizes that move to another store with the product
+            if (movedStore) {
+                refused.push(...tooLow(storedVariants.map((v) => ({
+                    size_id: v.size_id, unit_id: v.unit_id, label: v.size_label || v.unit_name,
+                    price: v.price, cost: v.cost_price ?? derivedCost
+                })), minMargin));
+            }
+            if (refused.length) return res.status(400).json(refusal(await nameVariants(req.db, refused), minMargin));
+        }
+        if (hasProfitTerm && pricingTouched) {
             const resolvedProfitType = String(
                 profit_type !== undefined ? profit_type : (product.profit_type || 'amount')
             ).toLowerCase() === 'percent' ? 'percent' : 'amount';
@@ -1420,10 +1538,6 @@ router.put('/:id', authenticateToken, requireStaffAccess, requireStaffRight('act
         }
         
         if (derivedCost !== null) {
-            if (!manualCostOverride) {
-                const roundedAutoCost = roundToNearestTen(derivedCost);
-                if (roundedAutoCost !== null) derivedCost = roundedAutoCost;
-            }
             updateFields.push('cost_price = ?');
             updateValues.push(derivedCost);
         }
@@ -1517,13 +1631,16 @@ router.put('/:id', authenticateToken, requireStaffAccess, requireStaffRight('act
             }
         }
 
+        const shopPrice = minMargin > 0 && derivedCost !== null ? derivedCost : null;
         const shouldEmitPriceUpdate = ((normalizedPrice.present && normalizedPrice.ok) || variantsProvided);
         if (shouldEmitPriceUpdate && req.io) {
             const productName = name !== undefined ? name : product.name;
             req.io.to(`user_${product.owner_id}`).emit('store_owner_notification', {
                 type: 'product_price_update',
                 title: 'Price Updated',
-                message: `Price updated for ${productName}: PKR ${finalPrice}`,
+                message: shopPrice === null
+                    ? `Price updated for ${productName}: PKR ${finalPrice}`
+                    : `Price updated for ${productName}: your price PKR ${shopPrice}, customers pay PKR ${finalPrice}`,
                 product_id: Number(id),
                 product_name: productName,
                 store_id: product.store_id,
@@ -1533,7 +1650,8 @@ router.put('/:id', authenticateToken, requireStaffAccess, requireStaffRight('act
 
         res.json({
             success: true,
-            message: 'Product updated successfully'
+            message: 'Product updated successfully',
+            ...(ownerEdit && minMargin > 0 && shouldEmitPriceUpdate ? { customer_price: Number(finalPrice) } : {})
         });
 
     } catch (error) {
