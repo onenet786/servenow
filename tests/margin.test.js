@@ -105,6 +105,7 @@ test('a new product under the minimum is refused, also for an admin, and nothing
   assert.equal(r.status, 400);
   assert.equal(r.body.code, 'MARGIN_TOO_LOW');
   assert.equal(r.body.message, 'Minimum margin is 5%. Lowest price allowed Rs 1,055.');
+  assert.deepEqual(r.body.lines, ['lowest price allowed Rs 1,055'], 'the message box lists each price');
   assert.equal(saved.insert, null);
 });
 
@@ -186,12 +187,13 @@ test('only a head office admin reaches the routes', async () => {
 });
 
 // Two Cash Only products: one at cost, one fine.
-function adminDb({ price = '500.00', cost = '500.00', undone = null, current = price } = {}) {
+function adminDb({ price = '500.00', cost = '500.00', undone = null, current = price, email = 'admin@servenow.com' } = {}) {
   const writes = [];
   const { db, log } = fakeDb((q, p) => {
     const a = activeAccount(q, 'admin');
     if (a) return a;
     if (/^(UPDATE|INSERT)/.test(q)) { writes.push([q, p]); return [{ insertId: 12, affectedRows: 1 }]; }
+    if (/^SELECT email FROM users WHERE id/.test(q)) return [[{ email }]];
     if (/information_schema/.test(q)) return [[{ n: 1 }]];
     if (/system_settings WHERE/.test(q)) return [[{ setting_value: '5' }]];
     if (/FROM margin_runs WHERE id/.test(q)) return [[{ id: 12, undone_at: undone }]];
@@ -252,6 +254,20 @@ test('each change of the minimum is recorded with who made it; a wrong one is re
   assert.equal((await call(wrong.db, 'PUT', '/common', { percent: 'ten' })).status, 400);
   assert.equal((await call(wrong.db, 'PUT', '/stores/3', { percent: 95 })).status, 400);
   assert.equal(wrong.writes.length, 0);
+});
+
+test('only the super admin can change the minimum, raise prices or undo; other admins only see it', async () => {
+  const owner = await call(adminDb().db, 'GET', '');
+  assert.equal(owner.body.can_change, true, owner.body.message);
+  const other = adminDb({ email: 'manager@servenow.pk' });
+  assert.equal((await call(other.db, 'GET', '')).body.can_change, false);
+  for (const [method, path, body] of [['PUT', '/common', { percent: 1 }], ['PUT', '/stores/3', { percent: 1 }],
+    ['POST', '/apply', { items: [{ product_id: 9, size_id: null, unit_id: null, price: 500, cost: 500 }] }], ['POST', '/runs/12/undo', {}]]) {
+    const r = await call(other.db, method, path, body);
+    assert.equal(r.status, 403, path);
+    assert.equal(r.body.code, 'SUPER_ADMIN_ONLY');
+  }
+  assert.equal(other.writes.length, 0);
 });
 
 // ------------------------------------------------------------------ offers and privacy

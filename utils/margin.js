@@ -70,6 +70,7 @@ function refusal(lines, percent) {
         success: false,
         code: 'MARGIN_TOO_LOW',
         min_margin_percent: percent,
+        lines: parts,
         message: `Minimum margin is ${percent}%. ${parts.join('. ').replace(/^./, (c) => c.toUpperCase())}.`,
     };
 }

@@ -1160,6 +1160,54 @@ function showToast(title, message, type = 'info', duration = 2000) {
     }, duration);
 }
 
+// A message that stays until OK is pressed, for a refusal the user has to read.
+// lines: optional list shown under the message. All text is set as text, never as HTML.
+function showMessageBox(title, message, lines = [], type = 'error') {
+    document.getElementById('snMessageBox')?.remove();
+    const box = document.createElement('div');
+    box.id = 'snMessageBox';
+    box.className = 'sn-msgbox-backdrop';
+    box.innerHTML = '<div class="sn-msgbox" role="alertdialog" aria-modal="true" aria-labelledby="snMessageBoxTitle">'
+        + '<div class="sn-msgbox-head"><span class="sn-msgbox-icon"></span><h3 id="snMessageBoxTitle"></h3></div>'
+        + '<p class="sn-msgbox-text"></p><ul class="sn-msgbox-list"></ul>'
+        + '<div class="sn-msgbox-actions"><button type="button" class="btn btn-primary">OK</button></div></div>';
+    box.querySelector('.sn-msgbox').classList.add(type);
+    box.querySelector('.sn-msgbox-icon').textContent = type === 'error' ? '!' : 'i';
+    box.querySelector('h3').textContent = title;
+    box.querySelector('.sn-msgbox-text').textContent = message;
+    const list = box.querySelector('.sn-msgbox-list');
+    (lines || []).forEach((line) => {
+        const li = document.createElement('li');
+        li.textContent = String(line).replace(/^./, (c) => c.toUpperCase());
+        list.appendChild(li);
+    });
+    if (!list.children.length) list.remove();
+    const before = document.activeElement;
+    const close = () => {
+        box.remove();
+        document.removeEventListener('keydown', onKey, true);
+        if (before && typeof before.focus === 'function') before.focus();
+    };
+    const onKey = (e) => {
+        if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); close(); }
+    };
+    box.querySelector('button').addEventListener('click', close);
+    box.addEventListener('click', (e) => { if (e.target === box) close(); });
+    document.addEventListener('keydown', onKey, true);
+    document.body.appendChild(box);
+    box.querySelector('button').focus();
+}
+window.showMessageBox = showMessageBox;
+
+// A price under the minimum margin: a message box naming every size and its lowest price.
+function showMarginRefusal(data) {
+    const percent = data.min_margin_percent;
+    showMessageBox('Price below minimum profit margin',
+        `The minimum profit margin is ${percent}%. This price cannot be saved.`,
+        data.lines && data.lines.length ? data.lines : [data.message]);
+}
+window.showMarginRefusal = showMarginRefusal;
+
 // Convenience functions for different toast types
 function showSuccess(title, message, duration = 2000) {
     showToast(title, message, 'success', duration);
@@ -6405,7 +6453,8 @@ async function submitManualOrder() {
         });
         const createData = await createRes.json();
         if (!createRes.ok || !createData.success || !createData.order?.id) {
-            showError('Create Failed', createData.message || 'Failed to create manual order');
+            if (createData.code === 'MARGIN_TOO_LOW') showMarginRefusal(createData);
+            else showError('Create Failed', createData.message || 'Failed to create manual order');
             return;
         }
 
@@ -10441,7 +10490,8 @@ async function saveProduct() {
             document.dispatchEvent(new CustomEvent('product-saved'));
         } else {
             const msg = data.message || (data.errors ? data.errors.map(e => e.msg).join(', ') : 'Failed to create product');
-            showError('Error', msg, data.code === 'MARGIN_TOO_LOW' ? 8000 : 4000);
+            if (data.code === 'MARGIN_TOO_LOW') showMarginRefusal(data);
+            else showError('Error', msg, 4000);
         }
     } catch (error) {
         console.error('Error creating product:', error);

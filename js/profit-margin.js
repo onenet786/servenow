@@ -1,5 +1,6 @@
 // Profit Margin (admin > Stores): the minimum margin of Cash Only stores, raising the prices that
-// are below it, and the history with Undo. API: /api/margin (head office admins).
+// are below it, and the history with Undo. API: /api/margin (head office admins see it; only the
+// super admin can change it: data.can_change).
 // Every value from the API is escaped before it is put into the page.
 (function () {
   'use strict';
@@ -32,7 +33,7 @@
     if (!response.ok || !out.success) throw new Error(out.message || 'Request failed');
     return out;
   }
-  const failed = (error) => showError('Error', error.message, 5000);
+  const failed = (error) => (typeof showMessageBox === 'function' ? showMessageBox('Not saved', error.message) : showError('Error', error.message, 5000));
 
   // One request at a time per button, so a double click cannot apply or undo twice.
   async function busy(button, work) {
@@ -85,6 +86,7 @@
       && (!words || s.name.toLowerCase().includes(words)));
     $('pmStoreCount').textContent = `${rows.length} of ${data.stores.length} shown`;
     $('pmStoresBody').innerHTML = rows.map(storeRow).join('') || empty(7, 'fa-store', data.stores.length ? 'No store matches.' : 'No Cash Only stores.');
+    lock();
   }
 
   function showHistory() {
@@ -99,6 +101,17 @@
       <td class="hr-nowrap">${esc(when(c.changed_at))}</td><td>${c.store_id ? esc(c.store_name || 'Deleted store') : 'Common minimum'}</td>
       <td>${esc(value(c.old_percent))}</td><td><b>${esc(value(c.new_percent))}</b></td><td>${esc(c.changed_by || '-')}</td>
     </tr>`).join('') || empty(5, 'fa-history', 'No changes yet.');
+    lock();
+  }
+
+  // Only the super admin can change anything here; everyone else sees the page read-only.
+  function lock() {
+    const page = $('profit-margin');
+    const readOnly = !data.can_change;
+    page.classList.toggle('pm-readonly', readOnly);
+    if (!readOnly) return;
+    page.querySelectorAll('#pmCommon, #pmCommonSave, .pm-own input, .pm-own button, #pmReviewAll, [data-pm-review], [data-pm-undo]')
+      .forEach((el) => { el.disabled = true; });
   }
 
   function view(name) {

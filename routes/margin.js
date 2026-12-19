@@ -1,10 +1,11 @@
 // Minimum profit margin for Cash Only stores (admin > Stores > Profit Margin). Head office admins
-// only: branch accounts are refused by branchGuard and again here.
+// can see it (branch accounts are refused by branchGuard and again here); only the super admins
+// (the owner accounts) can change the minimum, raise prices or undo.
 // The rule itself, and where it is enforced, is in utils/margin.js.
 
 const express = require('express');
 const { authenticateToken, requireAdmin } = require('../middleware/auth');
-const { isHeadOffice } = require('../utils/branches');
+const { isHeadOffice, isOwnerEmail } = require('../utils/branches');
 const { ensureStoreOfferCampaignTables, getActiveStoreCampaignsMap } = require('../utils/offerCampaigns');
 const {
     COMMON_KEY, MAX_PERCENT, isCashOnly, parsePercent, minPrice, marginPercent, sameMoney, variantKey,
@@ -29,6 +30,21 @@ const handle = (label, fn) => async (req, res) => {
     }
 };
 const bad = (res, message, status = 400) => res.status(status).json({ success: false, message });
+
+// The email is read from the database, never from the token.
+async function isSuperAdmin(db, userId) {
+    const [rows] = await db.execute('SELECT email FROM users WHERE id = ? LIMIT 1', [userId]);
+    return Boolean(rows && rows[0] && isOwnerEmail(rows[0].email));
+}
+const superAdminOnly = async (req, res, next) => {
+    try {
+        if (await isSuperAdmin(req.db, req.user.id)) return next();
+        res.status(403).json({ success: false, code: 'SUPER_ADMIN_ONLY', message: 'Only the super admin can change the minimum profit margin.' });
+    } catch (error) {
+        console.error('[margin] super admin check:', error);
+        res.status(500).json({ success: false, message: 'Could not complete this. Please try again.' });
+    }
+};
 
 async function inTransaction(db, work) {
     const conn = await db.getConnection();
@@ -102,6 +118,7 @@ router.get('/', handle('summary', async (req, res) => {
         success: true,
         common_percent: common,
         max_percent: MAX_PERCENT,
+        can_change: await isSuperAdmin(req.db, req.user.id),
         stores: stores.map((s) => {
             const percent = effectivePercent(s, common);
             const own = byStore.get(Number(s.id)) || [];
@@ -133,7 +150,7 @@ const recordChange = (conn, storeId, from, to, userId) => conn.execute(
 );
 const percentMessage = `Enter a margin from 0 to ${MAX_PERCENT}%, or leave it empty`;
 
-router.put('/common', handle('set common', async (req, res) => {
+router.put('/common', superAdminOnly, handle('set common', async (req, res) => {
     const percent = parsePercent(req.body.percent);
     if (percent === undefined) return bad(res, percentMessage);
     await inTransaction(req.db, async (conn) => {
@@ -149,7 +166,7 @@ router.put('/common', handle('set common', async (req, res) => {
     res.json({ success: true, percent });
 }));
 
-router.put('/stores/:id', handle('set store', async (req, res) => {
+router.put('/stores/:id', superAdminOnly, handle('set store', async (req, res) => {
     const id = Number(req.params.id);
     const percent = parsePercent(req.body.percent);
     if (!Number.isInteger(id) || id <= 0) return bad(res, 'Invalid store');
@@ -225,7 +242,7 @@ const keyOf = (l) => `${Number(l.product_id)}|${variantKey(l)}`;
 
 // Raises the ticked prices. The new price is worked out here from the cost saved now; a price or
 // cost that changed since the list was opened is left alone and counted as skipped.
-router.post('/apply', handle('apply', async (req, res) => {
+router.post('/apply', superAdminOnly, handle('apply', async (req, res) => {
     const items = Array.isArray(req.body.items) ? req.body.items : [];
     if (!items.length) return bad(res, 'Choose at least one price');
     if (items.length > 5000) return bad(res, 'Too many prices at once. Apply one store at a time.');
@@ -261,7 +278,7 @@ router.post('/apply', handle('apply', async (req, res) => {
 }));
 
 // Puts the old prices back. A price someone changed after the raise stays as they set it.
-router.post('/runs/:id/undo', handle('undo', async (req, res) => {
+router.post('/runs/:id/undo', superAdminOnly, handle('undo', async (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) return bad(res, 'Invalid entry');
     const result = await inTransaction(req.db, async (conn) => {
